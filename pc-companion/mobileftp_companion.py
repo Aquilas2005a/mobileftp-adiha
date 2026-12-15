@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.3'
+APP = 'MobileFTP — Compagnon v1.8.4'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -245,6 +245,15 @@ def make_workspace_scoped_authorizer(base_authorizer, writable_workspace: 'Path'
 class SyncStopped(Exception):
     pass
 
+
+class CancellableFTP_TLS(ftplib.FTP_TLS):
+    """FTP_TLS that exposes its active data socket so Stop can interrupt I/O."""
+
+    def ntransfercmd(self, cmd, rest=None):
+        connection, size = super().ntransfercmd(cmd, rest)
+        self.mobileftp_data_socket = connection
+        return connection, size
+
 def server_fingerprint(cert_path: 'Path') -> 'str':
     pem = cert_path.read_bytes()
     end_marker = b'-----END CERTIFICATE-----'
@@ -454,6 +463,31 @@ class SyncEngine:
         self.progress = progress or (lambda *_args: None)
         self.progress_context = (0, 0, '', '')
         self.last_progress = None
+        self.active_ftp = None
+        self.active_ftp_lock = threading.Lock()
+
+    def set_active_ftp(self, ftp):
+        with self.active_ftp_lock:
+            self.active_ftp = ftp
+
+    def abort(self):
+        """Interrupt a blocked FTP control or data read/write from the UI thread."""
+        self.cancelled.set()
+        with self.active_ftp_lock:
+            ftp = self.active_ftp
+        if ftp is None:
+            return
+        for sock in (getattr(ftp, 'mobileftp_data_socket', None), getattr(ftp, 'sock', None)):
+            if sock is None:
+                continue
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def report_progress(self, transferred, total, direction=None, path=None):
         index, count, current_path, current_direction = self.progress_context
@@ -469,28 +503,47 @@ class SyncEngine:
         if self.cancelled.is_set():
             raise SyncStopped('Synchronisation arrêtée à la demande de l’utilisateur.')
 
-    def connect(self, host: 'str', port: 'int', username: 'str', password: 'str', fingerprint: 'str'):
-        ftp = self._tls_socket(host, port)
-        cert = ftp.sock.getpeercert(binary_form=True)
-        actual = hashlib.sha256(cert).hexdigest().upper()
-        expected = fingerprint.replace(':', '').replace(' ', '').upper()
-        if len(expected) != 64 or actual != expected:
+    def connect_for_sync(self, host, port, username, password, fingerprint):
+        self.check_cancelled()
+        ftp = self.connect(host, port, username, password, fingerprint, self.set_active_ftp)
+        try:
+            self.check_cancelled()
+        except SyncStopped:
             ftp.close()
-            raise ssl.SSLError('Le certificat du téléphone a changé. Vérifie l’appareil et réinitialise l’appairage si nécessaire.')
-        ftp.login(username, password)
-        ftp.prot_p()
-        ftp.set_pasv(True)
+            raise
         return ftp
 
+    def connect(self, host: 'str', port: 'int', username: 'str', password: 'str', fingerprint: 'str', on_created=None):
+        ftp = self._tls_socket(host, port, on_created)
+        try:
+            cert = ftp.sock.getpeercert(binary_form=True)
+            actual = hashlib.sha256(cert).hexdigest().upper()
+            expected = fingerprint.replace(':', '').replace(' ', '').upper()
+            if len(expected) != 64 or actual != expected:
+                raise ssl.SSLError('Le certificat du téléphone a changé. Vérifie l’appareil et réinitialise l’appairage si nécessaire.')
+            ftp.login(username, password)
+            ftp.prot_p()
+            ftp.set_pasv(True)
+            return ftp
+        except Exception:
+            ftp.close()
+            raise
+
     @staticmethod
-    def _tls_socket(host: 'str', port: 'int'):
+    def _tls_socket(host: 'str', port: 'int', on_created=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        ftp = ftplib.FTP_TLS(context=context, timeout=20)
-        ftp.connect(host, port)
-        ftp.auth()
-        return ftp
+        ftp = CancellableFTP_TLS(context=context, timeout=20)
+        if on_created:
+            on_created(ftp)
+        try:
+            ftp.connect(host, port)
+            ftp.auth()
+            return ftp
+        except Exception:
+            ftp.close()
+            raise
 
     @classmethod
     def discover_fingerprint(cls, host: 'str', port: 'int') -> 'str':
@@ -570,7 +623,7 @@ class SyncEngine:
                 imported_conflicts.add(conflict_rel)
                 self.log(f'La source PC diffère de sa copie ; version séparée conservée : {conflict_rel}')
                 continue
-        ftp = self.connect(host, port, username, password, fingerprint)
+        ftp = self.connect_for_sync(host, port, username, password, fingerprint)
         try:
             self.log('Connexion FTPS vérifiée. Lecture des éléments sélectionnés…')
             remote = remote_files(ftp, selected_paths=selected_paths, check_cancelled=self.check_cancelled, on_directory=(lambda n, d: self.log(f'Parcours distant : {n} dossier(s) examinés ({d}).')))
@@ -652,7 +705,7 @@ class SyncEngine:
                                 if received and 'REST' in str(exc).upper() and attempt < 2:
                                     remote_temp.unlink(missing_ok=True)
                                     received = 0
-                                    ftp = self.connect(host, port, username, password, fingerprint)
+                                    ftp = self.connect_for_sync(host, port, username, password, fingerprint)
                                     self.log(f'Le serveur ne reprend pas ce fichier ; nouvelle réception complète : {rel}')
                                     continue
                                 raise
@@ -665,7 +718,7 @@ class SyncEngine:
                                         ftp.close()
                                     except Exception:
                                         pass
-                                    ftp = self.connect(host, port, username, password, fingerprint)
+                                    ftp = self.connect_for_sync(host, port, username, password, fingerprint)
                         self.report_progress(remote_info[0], remote_info[0], 'Réception', rel)
                         remote_hash = sha256_file(remote_temp)
                         record_transfer_history('Android → PC', rel, remote_info[0], sha256=remote_hash)
@@ -747,6 +800,7 @@ class SyncEngine:
             try:
                 ftp.close()
             finally:
+                self.set_active_ftp(None)
                 temp_manager.cleanup()
         self.log('Synchronisation terminée.')
 
@@ -839,6 +893,7 @@ class App(tk.Tk):
         self.folder_descendants = {}
         self.sync_cancel = threading.Event()
         self.sync_running = False
+        self.sync_engine = None
         self.ftp_server = None
         self.ftp_server_thread = None
         self.pc_pair_payload = ''
@@ -1190,7 +1245,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.3', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.4', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1281,6 +1336,8 @@ class App(tk.Tk):
         self.sync_button.pack(side='left')
         self.stop_button = ttk.Button(sync_actions, text='Arrêter la synchronisation', command=self.stop_sync, state='disabled')
         self.stop_button.pack(side='left', padx=8)
+        self.resume_button = ttk.Button(sync_actions, text='Reprendre la synchronisation', command=self.start_sync, state='disabled')
+        self.resume_button.pack(side='left', padx=(0, 8))
         self.sync_progress_frame = ttk.Frame(sync_actions)
         self.sync_progress_frame.pack(side='left', fill='x', expand=True, padx=(8, 0))
         ttk.Label(self.sync_progress_frame, textvariable=self.sync_progress_status).pack(side='left', padx=(0, 8))
@@ -1839,6 +1896,7 @@ class App(tk.Tk):
         self.sync_running = True
         self.sync_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
+        self.resume_button.configure(state='disabled')
         self.sync_progress_status.set('Synchronisation en cours…')
         self.sync_progress.configure(mode='indeterminate', value=0)
         self.sync_progress.start(12)
@@ -1854,8 +1912,13 @@ class App(tk.Tk):
             return
         self.sync_cancel.set()
         self.stop_button.configure(state='disabled')
+        self.sync_progress.stop()
+        self.sync_progress.configure(mode='determinate', maximum=100)
         self.sync_progress_status.set('Arrêt demandé…')
         self.log('Arrêt demandé ; le transfert s’interrompt au prochain point de contrôle.')
+        engine = self.sync_engine
+        if engine is not None:
+            engine.abort()
 
     def run_pair(self, key, args, action):
         try:
@@ -1869,8 +1932,10 @@ class App(tk.Tk):
         succeeded = False
         cancelled = False
         error = None
+        engine = SyncEngine(self.log, cancel_event, self.report_sync_progress)
+        self.sync_engine = engine
         try:
-            SyncEngine(self.log, cancel_event, self.report_sync_progress).sync(
+            engine.sync(
                 host, port, username, password, fingerprint, folder, read_only, selected
             )
             succeeded = True
@@ -1881,6 +1946,7 @@ class App(tk.Tk):
             error = str(exc)
             self.log(f'Échec : {exc}')
         finally:
+            self.sync_engine = None
             self.ui_events.put(('sync-finished', {
                 'succeeded': succeeded,
                 'cancelled': cancelled or cancel_event.is_set(),
@@ -1919,6 +1985,7 @@ class App(tk.Tk):
             self.sync_progress.configure(mode='determinate', maximum=100)
             self.sync_button.configure(state='normal')
             self.stop_button.configure(state='disabled')
+            self.resume_button.configure(state='disabled')
         except tk.TclError:
             return
         if result.get('succeeded'):
@@ -1934,10 +2001,12 @@ class App(tk.Tk):
                 self.sync_progress_status.set('Synchronisation terminée ; actualisation de la liste impossible.')
                 self.log(f'Synchronisation terminée, mais la liste des copies n’a pas pu être actualisée : {exc}')
         elif result.get('cancelled'):
-            self.sync_progress_status.set('Synchronisation arrêtée.')
+            self.resume_button.configure(state='normal')
+            self.sync_progress_status.set('Synchronisation arrêtée — tu peux la reprendre ou en lancer une autre.')
         else:
             detail = result.get('error')
             self.sync_progress_status.set(f'Échec : {detail}' if detail else 'Échec : consulte le journal.')
+            self.resume_button.configure(state='normal')
 
     def log(self, message):
         self.messages.put(message)
