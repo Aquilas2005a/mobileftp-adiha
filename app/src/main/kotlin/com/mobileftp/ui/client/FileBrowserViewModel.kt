@@ -2,7 +2,12 @@ package com.mobileftp.ui.client
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -216,48 +221,72 @@ class FileBrowserViewModel @Inject constructor(
         }
     }
 
-    fun downloadSelected(localDir: File, profileId: Long, chunkCount: Int) {
+    fun downloadSelected(profileId: Long, chunkCount: Int) {
         val targetFiles = _state.value.files.filter { it.path in _state.value.selected && !it.isDirectory }
         if (targetFiles.isEmpty()) {
-            _state.value = _state.value.copy(message = "Select at least one file (folders can't be downloaded yet)")
+            _state.value = _state.value.copy(message = "Sélectionne au moins un fichier (le téléchargement des dossiers n’est pas disponible).")
             return
         }
         exitMultiSelect()
         viewModelScope.launch {
             val result = runCatching {
-                if (!localDir.exists() && !localDir.mkdirs()) {
-                    throw FtpClientException("Cannot create ${localDir.absolutePath}")
-                }
+                val localDir = withContext(Dispatchers.IO) { prepareDownloadDirectory() }
                 targetFiles.forEach { remote ->
                     val localFile = File(localDir, remote.name)
                     downloadUseCase(profileId, remote, localFile.absolutePath, chunkCount)
                 }
+                localDir
             }
             _state.value = _state.value.copy(
                 message = result.fold(
-                    { "Queued ${targetFiles.size} download(s) — see Transfers" },
-                    { "Download failed: ${FtpErrors.describe(it)}" }
+                    { directory -> "${targetFiles.size} téléchargement(s) ajouté(s). Destination : ${directory.absolutePath}" },
+                    { "Échec du téléchargement : ${FtpErrors.describe(it)}" }
                 )
             )
         }
     }
 
-    fun downloadSingle(profileId: Long, file: RemoteFile, localPath: String, chunkCount: Int) {
+    fun downloadSingle(profileId: Long, file: RemoteFile, chunkCount: Int) {
         viewModelScope.launch {
             val result = runCatching {
-                File(localPath).parentFile?.let { dir ->
-                    if (!dir.exists() && !dir.mkdirs()) throw FtpClientException("Cannot create ${dir.absolutePath}")
-                }
+                val directory = withContext(Dispatchers.IO) { prepareDownloadDirectory() }
+                val localPath = File(directory, file.name).absolutePath
                 downloadUseCase(profileId, file, localPath, chunkCount)
+                directory
             }
             _state.value = _state.value.copy(
                 message = result.fold(
-                    { "Queued ${file.name} — see Transfers" },
-                    { "Download failed: ${FtpErrors.describe(it)}" }
+                    { directory -> "${file.name} ajouté aux transferts. Destination : ${directory.absolutePath}" },
+                    { "Échec du téléchargement : ${FtpErrors.describe(it)}" }
                 )
             )
         }
     }
+
+    /** Prefer the shared Downloads folder when Android grants access; otherwise use app-scoped storage. */
+    private fun prepareDownloadDirectory(): File {
+        val publicDirectory = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "MobileFTP"
+        )
+        val canWritePublicStorage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        if (canWritePublicStorage && ensureDirectory(publicDirectory)) return publicDirectory
+
+        val appDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS)
+        val fallback = File(appDownloads, "MobileFTP")
+        if (ensureDirectory(fallback)) return fallback
+
+        throw FtpClientException("Impossible de créer le dossier de téléchargement MobileFTP.")
+    }
+
+    private fun ensureDirectory(directory: File): Boolean =
+        (directory.isDirectory || directory.mkdirs()) && directory.isDirectory
 
     fun uploadFiles(files: List<File>, profileId: Long, chunkCount: Int) {
         viewModelScope.launch {

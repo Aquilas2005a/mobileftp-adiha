@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.2'
+APP = 'MobileFTP — Compagnon v1.8.3'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -743,13 +743,15 @@ class SyncEngine:
             continue
         try:
             STATE_FILE.write_text(json.dumps({'hashes': next_state, 'local_to_remote': next_local_to_remote, 'remote_meta': next_remote_meta}, ensure_ascii=False, indent=2), 'utf-8')
-            self.log('Synchronisation terminée.')
         finally:
+            # QUIT waits for a reply from the phone and can block the completion
+            # event on flaky Wi-Fi. All transfers are complete here; close the
+            # control socket directly so the UI can always receive its final state.
             try:
-                ftp.quit()
-            except Exception:
                 ftp.close()
-            temp_manager.cleanup()
+            finally:
+                temp_manager.cleanup()
+        self.log('Synchronisation terminée.')
 
     @staticmethod
     def conflict_name(rel: 'str') -> 'str':
@@ -839,6 +841,7 @@ class App(tk.Tk):
         self.item_to_path = {}
         self.folder_descendants = {}
         self.sync_cancel = threading.Event()
+        self.sync_running = False
         self.ftp_server = None
         self.ftp_server_thread = None
         self.pc_pair_payload = ''
@@ -1190,7 +1193,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.2', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.3', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1228,26 +1231,33 @@ class App(tk.Tk):
         ttk.Button(phone_tab, text='Ouvrir les fichiers du téléphone', command=self.open_remote_files).pack(anchor='w', pady=(0, 8))
         pc_server = ttk.LabelFrame(pc_tab, text='Accès Android aux fichiers du PC (FTPS)', padding=8)
         pc_server.pack(fill='x', pady=(2, 8))
-        ttk.Label(pc_server, text='Port :').grid(row=0, column=0, sticky='w')
-        ttk.Entry(pc_server, textvariable=self.pc_ftp_port, width=8).grid(row=0, column=1, sticky='w', padx=4)
-        ttk.Label(pc_server, text='Utilisateur : mobile').grid(row=0, column=2, sticky='w', padx=8)
-        ttk.Label(pc_server, text='Mot de passe :').grid(row=0, column=3, sticky='w', padx=(8, 0))
-        self.pc_password_entry = ttk.Entry(pc_server, textvariable=self.pc_ftp_password, width=22, show='•')
-        self.pc_password_entry.grid(row=0, column=4, sticky='w', padx=4)
-        ttk.Checkbutton(pc_server, text='Afficher', variable=self.pc_password_visible, command=self.toggle_pc_password_visibility).grid(row=0, column=5)
-        ttk.Button(pc_server, text='Nouveau mot de passe', command=self.new_pc_server_password).grid(row=0, column=6, padx=4)
-        self.pc_server_button = ttk.Button(pc_server, text='Démarrer le serveur PC', command=self.toggle_pc_server)
-        self.pc_server_button.grid(row=0, column=7, padx=4)
-        ttk.Checkbutton(pc_server, text='Parcourir tous les dossiers et disques du PC (racine /C, /D…)', variable=self.pc_all_drives).grid(row=1, column=0, columnspan=8, sticky='w', pady=(6, 0))
-        ttk.Label(pc_server, text='Ou limiter l’accès à un dossier précis :').grid(row=2, column=0, columnspan=3, sticky='w', pady=(3, 0))
-        ttk.Entry(pc_server, textvariable=self.pc_ftp_root).grid(row=2, column=3, columnspan=3, sticky='ew', padx=4, pady=(3, 0))
-        ttk.Button(pc_server, text='Choisir…', command=self.choose_pc_ftp_root).grid(row=2, column=6, padx=4, pady=(3, 0))
-        ttk.Checkbutton(pc_server, text='Autoriser aussi l’écriture directe sur les disques PC (risqué, désactivé par défaut)', variable=self.pc_ftp_writable).grid(row=3, column=0, columnspan=8, sticky='w', pady=(5, 0))
-        ttk.Label(pc_server, textvariable=self.pc_server_status).grid(row=4, column=0, columnspan=8, sticky='w', pady=(6, 0))
+        credentials_row = ttk.Frame(pc_server)
+        credentials_row.pack(fill='x')
+        ttk.Label(credentials_row, text='Port :').pack(side='left')
+        ttk.Entry(credentials_row, textvariable=self.pc_ftp_port, width=8).pack(side='left', padx=(4, 12))
+        ttk.Label(credentials_row, text='Utilisateur : mobile').pack(side='left', padx=(0, 12))
+        ttk.Label(credentials_row, text='Mot de passe :').pack(side='left')
+        self.pc_password_entry = ttk.Entry(credentials_row, textvariable=self.pc_ftp_password, width=22, show='•')
+        self.pc_password_entry.pack(side='left', padx=4)
+        ttk.Checkbutton(credentials_row, text='Afficher', variable=self.pc_password_visible, command=self.toggle_pc_password_visibility).pack(side='left', padx=4)
+        server_actions = ttk.Frame(pc_server)
+        server_actions.pack(fill='x', pady=(4, 0))
+        ttk.Button(server_actions, text='Nouveau mot de passe', command=self.new_pc_server_password).pack(side='left')
+        self.pc_server_button = ttk.Button(server_actions, text='Démarrer le serveur PC', command=self.toggle_pc_server)
+        self.pc_server_button.pack(side='left', padx=(8, 0))
+        ttk.Checkbutton(pc_server, text='Parcourir tous les dossiers et disques du PC (racine /C, /D…)', variable=self.pc_all_drives).pack(anchor='w', pady=(6, 0))
+        root_row = ttk.Frame(pc_server)
+        root_row.pack(fill='x', pady=(3, 0))
+        ttk.Label(root_row, text='Dossier autorisé :').pack(side='left')
+        root_entry = ttk.Entry(root_row, textvariable=self.pc_ftp_root)
+        root_entry.pack(side='left', fill='x', expand=True, padx=6)
+        ttk.Button(root_row, text='Choisir…', command=self.choose_pc_ftp_root).pack(side='right')
+        ttk.Checkbutton(pc_server, text='Autoriser aussi l’écriture directe sur les disques PC (risqué, désactivé par défaut)', variable=self.pc_ftp_writable).pack(anchor='w', pady=(5, 0))
+        ttk.Label(pc_server, textvariable=self.pc_server_status, wraplength=1100, justify='left').pack(anchor='w', fill='x', pady=(6, 0))
         self.pc_qr_button = ttk.Button(pc_server, text='Afficher le QR d’appairage', command=self.show_pc_pair_qr, state='disabled')
-        self.pc_qr_button.grid(row=5, column=0, columnspan=3, sticky='w', pady=(5, 0))
-        ttk.Label(pc_server, textvariable=self.pc_pair_status, wraplength=900).grid(row=5, column=3, columnspan=5, sticky='w', padx=8, pady=(5, 0))
-        ttk.Label(pc_server, text='En mode tous les disques, /C, /D… sont en lecture seule. Envoie les fichiers du téléphone dans /MobileFTP-Copies : ce dossier est isolé et purgé après 30 jours.', wraplength=850).grid(row=6, column=0, columnspan=8, sticky='w')
+        self.pc_qr_button.pack(anchor='w', pady=(5, 0))
+        ttk.Label(pc_server, textvariable=self.pc_pair_status, wraplength=1100, justify='left').pack(anchor='w', fill='x', pady=(3, 0))
+        ttk.Label(pc_server, text='En mode tous les disques, /C, /D… sont en lecture seule. Envoie les fichiers du téléphone dans /MobileFTP-Copies : ce dossier est isolé et purgé après 30 jours.', wraplength=1100, justify='left').pack(anchor='w', fill='x', pady=(3, 0))
         device_actions = ttk.Frame(phone_tab)
         device_actions.pack(fill='x', pady=(0, 4))
         ttk.Button(device_actions, text='Importer un QR d’appareil distant', command=self.import_pairing_qr_image).pack(side='left')
@@ -1825,18 +1835,30 @@ class App(tk.Tk):
         threading.Thread(target=self.run_pair, args=(key, args, 'sync'), daemon=True).start()
 
     def launch_sync(self, args, fingerprint):
-        self.sync_cancel.clear()
+        if self.sync_running:
+            self.log('Une synchronisation est déjà en cours.')
+            return
+        self.sync_cancel = threading.Event()
+        self.sync_running = True
         self.sync_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
         self.sync_progress_status.set('Synchronisation en cours…')
         self.sync_progress.configure(mode='indeterminate', value=0)
         self.sync_progress.start(12)
-        threading.Thread(target=self.run_sync, args=(*args, fingerprint, set(self.selected_files)), daemon=True).start()
+        threading.Thread(
+            target=self.run_sync,
+            args=(*args, fingerprint, set(self.selected_files), self.sync_cancel),
+            daemon=True
+        ).start()
 
     def stop_sync(self):
+        if not self.sync_running:
+            self.sync_progress_status.set('Aucune synchronisation en cours.')
+            return
         self.sync_cancel.set()
         self.stop_button.configure(state='disabled')
-        self.log('Arrêt demandé ; le transfert en cours s’interrompt au prochain bloc réseau.')
+        self.sync_progress_status.set('Arrêt demandé…')
+        self.log('Arrêt demandé ; le transfert s’interrompt au prochain point de contrôle.')
 
     def run_pair(self, key, args, action):
         try:
@@ -1846,19 +1868,27 @@ class App(tk.Tk):
         except Exception as exc:
             self.ui_events.put(('pair-error', (action, str(exc))))
 
-    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected):
+    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected, cancel_event):
         succeeded = False
+        cancelled = False
+        error = None
         try:
-            SyncEngine(self.log, self.sync_cancel, self.report_sync_progress).sync(
+            SyncEngine(self.log, cancel_event, self.report_sync_progress).sync(
                 host, port, username, password, fingerprint, folder, read_only, selected
             )
             succeeded = True
         except SyncStopped as exc:
+            cancelled = True
             self.log(str(exc))
         except Exception as exc:
+            error = str(exc)
             self.log(f'Échec : {exc}')
         finally:
-            self.ui_events.put(('sync-finished', succeeded))
+            self.ui_events.put(('sync-finished', {
+                'succeeded': succeeded,
+                'cancelled': cancelled or cancel_event.is_set(),
+                'error': error,
+            }))
 
     def report_sync_progress(self, index, count, path, direction, percent):
         self.ui_events.put(('sync-progress', (index, count, path, direction, percent)))
@@ -1883,20 +1913,34 @@ class App(tk.Tk):
         except Exception as exc:
             messagebox.showerror('Appairage', str(exc))
 
-    def finish_sync(self, succeeded):
-        self.sync_progress.stop()
-        self.sync_button.configure(state='normal')
-        self.stop_button.configure(state='disabled')
-        self.refresh_library()
-        if succeeded:
-            count = len(self.library_item_paths)
-            self.sync_progress_status.set(f'Terminée : {count} fichier(s) disponible(s).')
-            self.library_status.set(f'Synchronisation terminée : {count} fichier(s) disponible(s) dans la liste.')
-            self.notebook.select(2)
-        elif self.sync_cancel.is_set():
+    def finish_sync(self, result):
+        # Release the controls before doing any optional UI refresh. A damaged or
+        # temporarily unavailable workspace must never leave the app locked.
+        self.sync_running = False
+        try:
+            self.sync_progress.stop()
+            self.sync_progress.configure(mode='determinate', maximum=100)
+            self.sync_button.configure(state='normal')
+            self.stop_button.configure(state='disabled')
+        except tk.TclError:
+            return
+        if result.get('succeeded'):
+            self.sync_progress.configure(value=100)
+            self.sync_progress_status.set('Synchronisation terminée.')
+            try:
+                self.refresh_library()
+                count = len(self.library_item_paths)
+                self.sync_progress_status.set(f'Terminée : {count} fichier(s) disponible(s).')
+                self.library_status.set(f'Synchronisation terminée : {count} fichier(s) disponible(s) dans la liste.')
+                self.notebook.select(self.library_tab)
+            except Exception as exc:
+                self.sync_progress_status.set('Synchronisation terminée ; actualisation de la liste impossible.')
+                self.log(f'Synchronisation terminée, mais la liste des copies n’a pas pu être actualisée : {exc}')
+        elif result.get('cancelled'):
             self.sync_progress_status.set('Synchronisation arrêtée.')
         else:
-            self.sync_progress_status.set('Échec : consulte le journal.')
+            detail = result.get('error')
+            self.sync_progress_status.set(f'Échec : {detail}' if detail else 'Échec : consulte le journal.')
 
     def log(self, message):
         self.messages.put(message)
@@ -1913,13 +1957,41 @@ class App(tk.Tk):
         self.after(86400000, self.run_retention)
 
     def drain_messages(self):
-        while not self.messages.empty():
+        try:
+            self._drain_messages_once()
+        except tk.TclError:
+            return
+        except Exception as exc:
+            # One malformed UI event should not stop the queue forever; otherwise
+            # a sync-finished event can remain unprocessed and the button stays locked.
+            try:
+                self.logbox.configure(state='normal')
+                self.logbox.insert('end', f'Erreur d’interface : {exc}\n')
+                self.logbox.see('end')
+                self.logbox.configure(state='disabled')
+            except tk.TclError:
+                return
+        try:
+            if self.winfo_exists():
+                self.after(150, self.drain_messages)
+        except tk.TclError:
+            pass
+
+    def _drain_messages_once(self):
+        while True:
+            try:
+                message = self.messages.get_nowait()
+            except queue.Empty:
+                break
             self.logbox.configure(state='normal')
-            self.logbox.insert('end', self.messages.get() + '\n')
+            self.logbox.insert('end', message + '\n')
             self.logbox.see('end')
             self.logbox.configure(state='disabled')
-        while not self.pair_requests.empty():
-            key, args, fingerprint, action = self.pair_requests.get()
+        while True:
+            try:
+                key, args, fingerprint, action = self.pair_requests.get_nowait()
+            except queue.Empty:
+                break
             shown = ':'.join((fingerprint[i:i + 2] for i in range(0, len(fingerprint), 2)))
             accepted = messagebox.askyesno('Appairer le téléphone', f'Empreinte FTPS reçue :\n\n{shown}\n\nCompare-la à celle affichée dans MobileFTP sur Android. Les identifiants ne seront envoyés qu’après confirmation. Continuer ?')
             if accepted:
@@ -1939,10 +2011,13 @@ class App(tk.Tk):
                     self.scan_status.set('Appairage annulé.')
                     if self.scan_button:
                         self.scan_button.configure(state='normal')
-        while not self.ui_events.empty():
-            kind, payload = self.ui_events.get()
+        while True:
+            try:
+                kind, payload = self.ui_events.get_nowait()
+            except queue.Empty:
+                break
             if kind == 'sync-finished':
-                self.finish_sync(bool(payload))
+                self.finish_sync(payload)
                 self.refresh_transfer_history()
             elif kind == 'sync-progress':
                 index, count, path, direction, percent = payload
@@ -1993,9 +2068,6 @@ class App(tk.Tk):
                 self.pc_server_status.set(f'Erreur du serveur : {payload}')
                 self.pc_server_button.configure(text='Démarrer le serveur PC')
                 self.pc_qr_button.configure(state='disabled')
-        self.after(150, self.drain_messages)
-
-
 if __name__ == '__main__':
     App().mainloop()
 # WARNING: Decompyle incomplete

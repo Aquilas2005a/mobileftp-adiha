@@ -704,11 +704,7 @@ private fun ConfigSection(
                     tint = colors.TextSecondary
                 )
             }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
+            if (expanded) {
                 Column(
                     modifier = Modifier.padding(RaycastSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(RaycastSpacing.md)

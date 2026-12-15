@@ -59,7 +59,6 @@ import com.mobileftp.ui.theme.LocalRaycastColors
 import com.mobileftp.ui.theme.RaycastSpacing
 import com.mobileftp.ui.theme.RaycastType
 import com.mobileftp.util.ConfigValidators
-import java.io.File
 
 @Composable
 fun FileBrowserScreen(
@@ -322,7 +321,7 @@ fun FileBrowserScreen(
                 count = state.selected.size,
                 busy = state.busy,
                 onDownload = {
-                    viewModel.downloadSelected(downloadDir(), profile.id, profile.chunkCount)
+                    viewModel.downloadSelected(profile.id, profile.chunkCount)
                 },
                 onDelete = {
                     val toDelete = state.files.filter { it.path in state.selected }
@@ -343,10 +342,9 @@ fun FileBrowserScreen(
             ContextMenu(
                 file = file,
                 onDownload = {
-                    val target = File(downloadDir(), file.name).absolutePath
                     if (!file.isDirectory) {
                         viewModel.exitMultiSelect()
-                        viewModel.downloadSingle(profile.id, file, target, profile.chunkCount)
+                        viewModel.downloadSingle(profile.id, file, profile.chunkCount)
                     }
                     showContextSheet = null
                 },
@@ -657,9 +655,3 @@ private fun HeaderIconButton(
         )
     }
 }
-
-/** Public Downloads/MobileFTP — created lazily by the ViewModel, off the UI thread. */
-private fun downloadDir(): File = File(
-    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
-    "MobileFTP"
-)
