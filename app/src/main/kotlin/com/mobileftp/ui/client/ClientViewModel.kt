@@ -1,21 +1,34 @@
 package com.mobileftp.ui.client
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobileftp.data.local.SettingsStore
 import com.mobileftp.data.repository.ConnectionProfileRepository
 import com.mobileftp.data.repository.FtpClientRepository
+import com.mobileftp.data.repository.FtpServerRepository
+import com.mobileftp.data.repository.ServerStatus
 import com.mobileftp.domain.model.ConnectionProfile
+import com.mobileftp.service.FtpServerService
+import com.mobileftp.util.FtpsIdentityStore
 import com.mobileftp.domain.usecase.ConnectClientUseCase
+import com.mobileftp.util.NetworkUtils
 import com.mobileftp.util.ConfigValidators
 import com.mobileftp.util.FtpErrors
+import com.mobileftp.util.DevicePairingQr
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.security.SecureRandom
 import javax.inject.Inject
 
 data class ClientScreenState(
@@ -31,16 +44,23 @@ data class ClientScreenState(
     /** Error shown inside the connection editor (e.g. database failure). */
     val sheetError: String? = null,
     /** Profile waiting for the user to confirm deletion. */
-    val pendingDelete: ConnectionProfile? = null
+    val pendingDelete: ConnectionProfile? = null,
+    val pendingTlsTrust: PendingTlsTrust? = null,
+    val reciprocalAccessReady: Boolean = false
 ) {
     val connecting: Boolean get() = connectingProfileId != null
 }
 
+data class PendingTlsTrust(val profile: ConnectionProfile, val fingerprint: String)
+
 @HiltViewModel
 class ClientViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val profileRepo: ConnectionProfileRepository,
     private val clientRepo: FtpClientRepository,
-    private val connectUseCase: ConnectClientUseCase
+    private val connectUseCase: ConnectClientUseCase,
+    private val settingsStore: SettingsStore,
+    private val serverRepo: FtpServerRepository
 ) : ViewModel() {
 
     val profiles: StateFlow<List<ConnectionProfile>> =
@@ -52,22 +72,160 @@ class ClientViewModel @Inject constructor(
     val state: StateFlow<ClientScreenState> = _state.asStateFlow()
 
     private var connectJob: Job? = null
+    private var pairedServerStartedBySession = false
 
     fun connect(profile: ConnectionProfile) {
         // Ignore repeated taps while a connection attempt is running.
         if (connectJob?.isActive == true) return
         connectJob = viewModelScope.launch {
-            _state.value = _state.value.copy(connectingProfileId = profile.id, error = null)
-            val result = runCatching { connectUseCase(profile).getOrThrow() }
+            _state.value = _state.value.copy(connectingProfileId = profile.id, error = null, reciprocalAccessReady = false)
+            if (profile.ftps && profile.tlsFingerprint.isBlank()) {
+                runCatching { clientRepo.discoverTlsFingerprint(profile) }
+                    .onSuccess { fingerprint ->
+                        _state.value = _state.value.copy(
+                            connectingProfileId = null,
+                            pendingTlsTrust = PendingTlsTrust(profile, fingerprint)
+                        )
+                    }
+                    .onFailure { error ->
+                        _state.value = _state.value.copy(
+                            connectingProfileId = null,
+                            error = FtpErrors.describe(error, profile)
+                        )
+                    }
+                return@launch
+            }
+            val result = runCatching {
+                connectUseCase(profile).getOrThrow()
+                configureReturnAccessIfSupported(profile)
+            }
             _state.value = _state.value.copy(
                 connectingProfileId = null,
-                error = result.exceptionOrNull()?.let { FtpErrors.describe(it, profile) }
+                error = result.exceptionOrNull()?.let { FtpErrors.describe(it, profile) },
+                reciprocalAccessReady = result.getOrDefault(false)
             )
         }
     }
 
+    fun confirmTlsTrust() {
+        val pending = _state.value.pendingTlsTrust ?: return
+        if (connectJob?.isActive == true) return
+        val trustedProfile = pending.profile.copy(tlsFingerprint = pending.fingerprint)
+        _state.value = _state.value.copy(pendingTlsTrust = null, connectingProfileId = trustedProfile.id, error = null, reciprocalAccessReady = false)
+        connectJob = viewModelScope.launch {
+            runCatching {
+                val id = profileRepo.upsert(trustedProfile)
+                val saved = trustedProfile.copy(id = id)
+                connectUseCase(saved).getOrThrow()
+                configureReturnAccessIfSupported(saved)
+            }.onFailure { error ->
+                _state.value = _state.value.copy(error = FtpErrors.describe(error, trustedProfile))
+            }.onSuccess { reciprocal ->
+                _state.value = _state.value.copy(reciprocalAccessReady = reciprocal)
+            }
+            _state.value = _state.value.copy(connectingProfileId = null)
+        }
+    }
+
+    fun cancelTlsTrust() {
+        _state.value = _state.value.copy(pendingTlsTrust = null)
+    }
+
+    /** Scan-to-pair: validate the FTPS pin, save the profile, then connect immediately. */
+    fun pairFromQr(contents: String) {
+        if (connectJob?.isActive == true) return
+        val profile = runCatching { DevicePairingQr.parse(contents) }
+            .getOrElse { error ->
+                _state.value = _state.value.copy(error = error.message ?: "Code QR invalide.")
+                return
+            }
+        connectJob = viewModelScope.launch {
+            _state.value = _state.value.copy(connectingProfileId = -1L, error = null, reciprocalAccessReady = false)
+            runCatching {
+                val id = profileRepo.upsert(profile)
+                connectUseCase(profile.copy(id = id)).getOrThrow()
+                configureReturnAccessIfSupported(profile)
+            }.onFailure { error ->
+                val prefix = if (clientRepo.connectedProfile.value != null)
+                    "Connecté au PC, mais l’accès retour vers le téléphone n’a pas pu être configuré : "
+                else ""
+                _state.value = _state.value.copy(error = prefix + FtpErrors.describe(error, profile))
+            }.onSuccess { reciprocal ->
+                _state.value = _state.value.copy(reciprocalAccessReady = reciprocal)
+            }
+            _state.value = _state.value.copy(connectingProfileId = null)
+        }
+    }
+
+    /** QR is optional: any manually saved FTPS profile is paired if the peer is our PC companion. */
+    private suspend fun configureReturnAccessIfSupported(profile: ConnectionProfile): Boolean {
+        if (!profile.ftps || !clientRepo.isMobileFtpCompanion()) return false
+        publishPhoneReturnPath()
+        return true
+    }
+
     fun disconnect() {
-        viewModelScope.launch { runCatching { clientRepo.disconnect() } }
+        viewModelScope.launch {
+            runCatching { clientRepo.disconnect() }
+            _state.value = _state.value.copy(reciprocalAccessReady = false)
+            if (pairedServerStartedBySession) {
+                FtpServerService.stop(context)
+                pairedServerStartedBySession = false
+            }
+        }
+    }
+
+    /** Starts Android FTPS and sends its endpoint through the already paired PC session. */
+    private suspend fun publishPhoneReturnPath() {
+        var config = settingsStore.serverConfigFlow.first()
+        val runningSecure = serverRepo.status.value == ServerStatus.RUNNING &&
+            serverRepo.config.value.ftpsEnabled && serverRepo.config.value.password.isNotBlank()
+        if (!runningSecure) {
+            if (serverRepo.status.value == ServerStatus.RUNNING || serverRepo.status.value == ServerStatus.ERROR) {
+                FtpServerService.stop(context)
+                withTimeout(10_000L) {
+                    serverRepo.status.first { it == ServerStatus.STOPPED }
+                }
+            }
+            if (!config.ftpsEnabled || config.password.isBlank()) {
+                val passwordBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+                val generatedPassword = android.util.Base64.encodeToString(
+                    passwordBytes,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
+                config = config.copy(
+                    username = config.username.ifBlank { "mobile" },
+                    password = generatedPassword,
+                    ftpsEnabled = true,
+                    anonymousAccess = false
+                )
+                settingsStore.saveServerConfig(config)
+            }
+            FtpServerService.start(context)
+            withTimeout(20_000L) {
+                serverRepo.status.first { it == ServerStatus.RUNNING || it == ServerStatus.ERROR }
+            }
+            if (serverRepo.status.value != ServerStatus.RUNNING) {
+                error(serverRepo.lastError.value ?: "Le serveur FTPS du téléphone n’a pas démarré.")
+            }
+            pairedServerStartedBySession = true
+        } else {
+            config = serverRepo.config.value
+        }
+
+        val host = NetworkUtils.primaryLanIpv4(context)
+            ?: error("Adresse locale du téléphone introuvable. Connecte les deux appareils au même Wi-Fi ou hotspot.")
+        val endpoint = JSONObject()
+            .put("version", 1)
+            .put("host", host)
+            .put("port", config.port)
+            .put("username", config.username)
+            .put("password", config.password)
+            .put("fingerprint", FtpsIdentityStore.sha256Fingerprint(context).replace(":", ""))
+            .put("read_only", config.readOnly)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        clientRepo.publishPairedEndpoint(endpoint)
     }
 
     fun dismissError() {

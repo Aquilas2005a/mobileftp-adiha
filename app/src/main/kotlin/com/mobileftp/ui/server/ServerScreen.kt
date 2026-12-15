@@ -72,6 +72,7 @@ import com.mobileftp.ui.theme.ThemePreference
 import com.mobileftp.util.HumanReadableUtils
 import com.mobileftp.util.ConfigValidators
 import com.mobileftp.util.StorageUtils
+import com.mobileftp.util.FtpsIdentityStore
 
 @Composable
 fun ServerScreen(
@@ -83,9 +84,16 @@ fun ServerScreen(
     val colors = LocalRaycastColors.current
     val context = androidx.compose.ui.platform.LocalContext.current
     var qrExpanded by remember { mutableStateOf(false) }
+    var qrIssuedAt by remember { mutableStateOf(0L) }
     var configExpanded by remember { mutableStateOf(false) }
-    // Set when user taps "Open Settings"; cleared once we've evaluated the result.
+    // Activé lorsque l’utilisateur ouvre les paramètres système.
     var awaitingPermissionReturn by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(qrExpanded, state.status) {
+        if (qrExpanded && state.status == ServerStatus.RUNNING) {
+            qrIssuedAt = System.currentTimeMillis() / 1000L
+        }
+    }
 
     // Re-check MANAGE_EXTERNAL_STORAGE every time the activity resumes,
     // so returning from system Settings hides the warning banner immediately.
@@ -99,13 +107,13 @@ fun ServerScreen(
                     if (!com.mobileftp.util.PermissionUtils.hasManageStorage()) {
                         android.widget.Toast.makeText(
                             context,
-                            "All Files Access is still not allowed. Please enable it for MobileFTP.",
+                            "L’accès à tous les fichiers n’est pas encore autorisé. Activez-le pour MobileFTP.",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     } else {
                         android.widget.Toast.makeText(
                             context,
-                            "All Files Access granted",
+                            "Accès à tous les fichiers autorisé",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -149,7 +157,9 @@ fun ServerScreen(
                 onRefreshPublic = { viewModel.refreshPublicIp() },
                 onRefreshLan = { viewModel.refreshLanIp() },
                 qrExpanded = qrExpanded,
-                onToggleQr = { qrExpanded = !qrExpanded }
+                onToggleQr = { qrExpanded = !qrExpanded },
+                qrIssuedAt = qrIssuedAt,
+                onRegenerateQr = { qrIssuedAt = System.currentTimeMillis() / 1000L }
             )
         }
 
@@ -193,10 +203,14 @@ private fun ServerHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
-            Text("FTP Server", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
+            Text("Serveur FTP", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
             Text(
-                "Light-Speed File Transfer",
+                "Partage de fichiers local",
                 style = RaycastType.LabelMono.copy(color = colors.TextSecondary)
+            )
+            Text(
+                "Développé par ADIHA Aquilas Angelo",
+                style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
             )
         }
         RaycastCard(
@@ -206,7 +220,7 @@ private fun ServerHeader(
             Icon(
                 imageVector = if (themePreference == ThemePreference.LIGHT)
                     Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                contentDescription = "Toggle theme",
+                contentDescription = "Changer le thème",
                 tint = colors.TextPrimary
             )
         }
@@ -221,9 +235,12 @@ private fun StatusHeroCard(
     onRefreshPublic: () -> Unit,
     onRefreshLan: () -> Unit,
     qrExpanded: Boolean,
-    onToggleQr: () -> Unit
+    onToggleQr: () -> Unit,
+    qrIssuedAt: Long,
+    onRegenerateQr: () -> Unit
 ) {
     val colors = LocalRaycastColors.current
+    val context = LocalContext.current
     val running = state.status == ServerStatus.RUNNING
 
     val statusPillState = when (state.status) {
@@ -233,10 +250,10 @@ private fun StatusHeroCard(
         ServerStatus.STOPPED -> StatusPillState.Stopped
     }
     val statusLabel = when (state.status) {
-        ServerStatus.RUNNING -> "RUNNING"
-        ServerStatus.STARTING -> "STARTING"
-        ServerStatus.ERROR -> "ERROR"
-        ServerStatus.STOPPED -> "STOPPED"
+        ServerStatus.RUNNING -> "EN MARCHE"
+        ServerStatus.STARTING -> "DÉMARRAGE"
+        ServerStatus.ERROR -> "ERREUR"
+        ServerStatus.STOPPED -> "ARRÊTÉ"
     }
 
     RaycastCard(modifier = Modifier.fillMaxWidth()) {
@@ -250,7 +267,7 @@ private fun StatusHeroCard(
                 val busy = state.lifecyclePending || state.status == ServerStatus.STARTING
                 if (running) {
                     RaycastButton(
-                        text = if (busy) "Stopping…" else "Stop",
+                        text = if (busy) "Arrêt…" else "Arrêter",
                         onClick = onStop,
                         enabled = !busy,
                         style = RaycastButtonStyle.Destructive,
@@ -264,7 +281,7 @@ private fun StatusHeroCard(
                     )
                 } else {
                     RaycastButton(
-                        text = if (busy) "Starting…" else "Start",
+                        text = if (busy) "Démarrage…" else "Démarrer",
                         onClick = onStart,
                         enabled = !busy,
                         style = RaycastButtonStyle.Primary,
@@ -280,7 +297,7 @@ private fun StatusHeroCard(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("LAN IP", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                Text("IP locale", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         state.lanIp,
@@ -288,7 +305,7 @@ private fun StatusHeroCard(
                     )
                     Icon(
                         imageVector = Icons.Filled.Refresh,
-                        contentDescription = "Refresh LAN IP",
+                        contentDescription = "Actualiser l’adresse IP locale",
                         tint = if (state.refreshingLan) colors.TextTertiary.copy(alpha = 0.4f) else colors.TextTertiary,
                         modifier = Modifier
                             .clickable(enabled = !state.refreshingLan, onClick = onRefreshLan)
@@ -299,14 +316,14 @@ private fun StatusHeroCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("PUBLIC", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                Text("IP publique", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                 Text(
                     if (state.refreshingPublic) "…" else state.publicIp ?: "—",
                     style = RaycastType.BodySmall.copy(color = colors.TextSecondary)
                 )
                 Icon(
                     imageVector = Icons.Filled.Refresh,
-                    contentDescription = "Refresh public IP",
+                    contentDescription = "Actualiser l’adresse IP publique",
                     tint = if (state.refreshingPublic) colors.TextTertiary.copy(alpha = 0.4f) else colors.TextTertiary,
                     modifier = Modifier
                         .clickable(enabled = !state.refreshingPublic, onClick = onRefreshPublic)
@@ -325,7 +342,7 @@ private fun StatusHeroCard(
 
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "SHARING",
+                    "DOSSIER PARTAGÉ",
                     style = RaycastType.LabelMono.copy(color = colors.TextSecondary),
                     modifier = Modifier.padding(top = 2.dp)
                 )
@@ -354,7 +371,7 @@ private fun StatusHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    if (qrExpanded) "Hide QR Code" else "Show QR Code",
+                    if (qrExpanded) "Masquer le QR code" else "Afficher le QR code",
                     style = RaycastType.TitleSmall.copy(color = colors.TextPrimary)
                 )
                 Icon(
@@ -371,9 +388,50 @@ private fun StatusHeroCard(
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                val url = "ftp://${state.config.username}@${state.lanIp}:${state.config.port}"
-                val caption = "ftp://${state.config.username}:••••@${state.lanIp}:${state.config.port}"
-                QrCodeCard(connectionUrl = url, displayCaption = caption)
+                if (state.status != ServerStatus.RUNNING) {
+                    Text(
+                        "Démarre le serveur pour créer un QR d’appairage.",
+                        style = RaycastType.BodySmall.copy(color = colors.TextSecondary)
+                    )
+                } else if (!state.config.ftpsEnabled || state.config.password.isBlank()) {
+                    Text(
+                        "Pour créer un QR d’appairage sécurisé, active FTPS et définis un mot de passe, puis redémarre le serveur.",
+                        style = RaycastType.BodySmall.copy(color = colors.TextSecondary)
+                    )
+                } else {
+                    val fingerprint = remember(context, state.config.ftpsEnabled) {
+                        runCatching { FtpsIdentityStore.sha256Fingerprint(context).replace(":", "") }
+                            .getOrDefault("")
+                    }
+                    val url = remember(state, qrIssuedAt) {
+                        android.net.Uri.Builder()
+                            .scheme("mobileftp").authority("pair")
+                            .appendQueryParameter("v", "1")
+                            .appendQueryParameter("name", "Téléphone Android")
+                            .appendQueryParameter("host", state.lanIp)
+                            .appendQueryParameter("port", state.config.port.toString())
+                            .appendQueryParameter("username", state.config.username)
+                            .appendQueryParameter("password", state.config.password)
+                            .appendQueryParameter("ftps", "1")
+                            .appendQueryParameter("passive", "1")
+                            .appendQueryParameter("fingerprint", fingerprint)
+                            .appendQueryParameter("writable", if (state.config.readOnly) "0" else "1")
+                            .appendQueryParameter("expires", (qrIssuedAt + 600L).toString())
+                            .build().toString()
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(RaycastSpacing.sm)) {
+                        QrCodeCard(connectionUrl = url, displayCaption = "Scanner avec MobileFTP pour se connecter")
+                        RaycastButton(
+                            text = "Régénérer le QR (valide 10 min)",
+                            onClick = onRegenerateQr,
+                            style = RaycastButtonStyle.Secondary
+                        )
+                        Text(
+                            "Ce QR contient l’identifiant et le mot de passe du serveur. Montre-le uniquement à l’appareil que tu veux associer.",
+                            style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
+                        )
+                    }
+                }
             }
         }
     }
@@ -384,13 +442,13 @@ private fun ConnectionsCard(state: ServerScreenState) {
     val colors = LocalRaycastColors.current
     RaycastCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RaycastSpacing.sm)) {
-            Text("CONNECTIONS", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+            Text("CONNEXIONS", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
             Text(
                 state.clients.size.toString(),
                 style = RaycastType.DisplayLarge.copy(color = colors.AccentGreen)
             )
             if (state.clients.isEmpty()) {
-                Text("No connected clients", style = RaycastType.BodySmall.copy(color = colors.TextTertiary))
+                Text("Aucun appareil connecté", style = RaycastType.BodySmall.copy(color = colors.TextTertiary))
             } else {
                 state.clients.forEach { client ->
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -410,7 +468,7 @@ private fun ConnectionsCard(state: ServerScreenState) {
                                 HumanReadableUtils.bytesPerSecond(transfer.averageBps())
                             client.lastCommand != null ->
                                 "${client.lastCommand} · ${HumanReadableUtils.relative(client.lastActivityAt)}"
-                            else -> "Connected, waiting for commands"
+                            else -> "Connecté, en attente de commandes"
                         }
                         Text(
                             activity,
@@ -421,6 +479,17 @@ private fun ConnectionsCard(state: ServerScreenState) {
                         )
                     }
                 }
+            }
+            state.lastListing?.let { listing ->
+                val outcome = if (listing.successful) "Listage terminé" else "Échec du listage"
+                val detail = listing.detail?.let { " · $it" }.orEmpty()
+                Text(
+                    "$outcome : ${listing.path} · réponse ${listing.replyCode}$detail · ${HumanReadableUtils.relative(listing.finishedAt)}",
+                    style = RaycastType.MetaMono.copy(
+                        color = if (listing.successful) colors.AccentGreen else colors.AccentStart
+                    ),
+                    maxLines = 3
+                )
             }
         }
     }
@@ -435,15 +504,15 @@ private fun ServerTransfersCard(state: ServerScreenState) {
     val colors = LocalRaycastColors.current
     RaycastCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RaycastSpacing.sm)) {
-            Text("TRANSFERS", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+            Text("HISTORIQUE DES TRANSFERTS", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
             if (state.transfers.isEmpty()) {
                 Text(
-                    "No uploads or downloads from connected clients yet",
+                    "Aucun envoi ou téléchargement effectué par les appareils connectés",
                     style = RaycastType.BodySmall.copy(color = colors.TextTertiary)
                 )
             } else {
                 Text(
-                    "Total ${HumanReadableUtils.bytes(state.bytesTransferred)}",
+                    "Total : ${HumanReadableUtils.bytes(state.bytesTransferred)}",
                     style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
                 )
                 state.transfers.forEach { ServerTransferRow(it) }
@@ -457,8 +526,8 @@ private fun ServerTransferRow(transfer: ServerTransfer) {
     val colors = LocalRaycastColors.current
     val (label, tint) = when (transfer.status) {
         ServerTransferStatus.ACTIVE -> HumanReadableUtils.bytesPerSecond(transfer.averageBps()) to colors.AccentBlue
-        ServerTransferStatus.COMPLETED -> "Done" to colors.AccentGreen
-        ServerTransferStatus.FAILED -> "Failed" to colors.AccentStart
+        ServerTransferStatus.COMPLETED -> "Terminé" to colors.AccentGreen
+        ServerTransferStatus.FAILED -> "Échec" to colors.AccentStart
     }
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
@@ -482,8 +551,9 @@ private fun ServerTransferRow(transfer: ServerTransfer) {
                 add(HumanReadableUtils.relative(transfer.finishedAt ?: transfer.startedAt))
             }
             transfer.error?.let { add(it) }
+            transfer.sha256?.let { add("SHA-256 $it") }
         }.joinToString(" · ")
-        Text(details, maxLines = 2, style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+        Text(details, maxLines = 3, style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
     }
 }
 
@@ -497,7 +567,7 @@ private fun ThroughputCard(state: ServerScreenState) {
         paddingValues = PaddingValues(RaycastSpacing.md)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(RaycastSpacing.sm), modifier = Modifier.fillMaxSize()) {
-            Text("THROUGHPUT", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+            Text("DÉBIT", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
             ThroughputGraph(
                 samples = state.throughput.samples,
                 currentBps = state.throughput.current,
@@ -531,6 +601,8 @@ private fun ConfigSection(
     var maxConn by remember(saved) { mutableStateOf(saved.maxConnections.coerceIn(1, 32).toFloat()) }
     var chunkCount by remember(saved) { mutableStateOf(saved.chunkCount.coerceIn(2, 32).toFloat()) }
     var anon by remember(saved) { mutableStateOf(saved.anonymousAccess) }
+    var ftps by remember(saved) { mutableStateOf(saved.ftpsEnabled) }
+    var readOnly by remember(saved) { mutableStateOf(saved.readOnly) }
     var pasvStart by remember(saved) { mutableStateOf(saved.pasvPortStart.toString()) }
     var pasvEnd by remember(saved) { mutableStateOf(saved.pasvPortEnd.toString()) }
     var showErrors by remember(saved) { mutableStateOf(false) }
@@ -558,11 +630,11 @@ private fun ConfigSection(
         pasvPortEnd = pasvEnd.toIntOrNull() ?: saved.pasvPortEnd,
         maxConnections = maxConn.toInt(),
         chunkCount = chunkCount.toInt(),
-        // Server-side FTPS is not implemented yet (needs a TLS keystore); never persist it on.
-        ftpsEnabled = false,
-        anonymousAccess = anon
+        ftpsEnabled = ftps,
+        anonymousAccess = anon,
+        readOnly = readOnly
     )
-    val dirty = draft != saved.copy(ftpsEnabled = false)
+    val dirty = draft != saved
     // The PASV range depends on three fields, so surface its errors when any of them changed.
     val showPasvErrors = showErrors ||
         port != saved.port.toString() ||
@@ -586,13 +658,13 @@ private fun ConfigSection(
                 rootPath = resolved
                 android.widget.Toast.makeText(
                     context,
-                    "Folder selected: $resolved",
+                    "Dossier sélectionné : $resolved",
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             } else {
                 android.widget.Toast.makeText(
                     context,
-                    "That folder isn't directly accessible. Pick one on internal storage.",
+                    "Ce dossier n’est pas accessible directement. Choisissez un dossier du stockage interne.",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
             }
@@ -614,12 +686,12 @@ private fun ConfigSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("CONFIGURATION", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                    Text("PARAMÈTRES", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                     Text(
                         when {
-                            dirty -> "Unsaved changes"
-                            state.restartRequired -> "Saved — restart the server to apply"
-                            else -> "Port, credentials, advanced"
+                            dirty -> "Modifications non enregistrées"
+                            state.restartRequired -> "Enregistré — redémarrez le serveur pour appliquer"
+                            else -> "Port, identifiants et options avancées"
                         },
                         style = RaycastType.BodySmall.copy(
                             color = if (dirty || state.restartRequired) colors.AccentAmber else colors.TextTertiary
@@ -628,7 +700,7 @@ private fun ConfigSection(
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = if (expanded) "Collapse configuration" else "Expand configuration",
+                    contentDescription = if (expanded) "Réduire les paramètres" else "Développer les paramètres",
                     tint = colors.TextSecondary
                 )
             }
@@ -641,11 +713,11 @@ private fun ConfigSection(
                     modifier = Modifier.padding(RaycastSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(RaycastSpacing.md)
                 ) {
-                    SettingGroupHeader("AUTHENTICATION")
+                    SettingGroupHeader("AUTHENTIFICATION")
                     RaycastInput(
                         value = username,
                         onValueChange = { username = it.take(ConfigValidators.MAX_USERNAME) },
-                        label = "Username",
+                        label = "Identifiant",
                         imeAction = ImeAction.Next,
                         error = shown(usernameError, username, saved.username),
                         modifier = Modifier.fillMaxWidth()
@@ -653,14 +725,14 @@ private fun ConfigSection(
                     RaycastInput(
                         value = password,
                         onValueChange = { password = it.take(ConfigValidators.MAX_PASSWORD) },
-                        label = "Password",
+                        label = "Mot de passe",
                         isPassword = true,
                         imeAction = ImeAction.Next,
                         error = shown(passwordError, password, saved.password),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    SettingGroupHeader("NETWORK")
+                    SettingGroupHeader("RÉSEAU")
                     RaycastInput(
                         value = port,
                         onValueChange = { port = it.filter { c -> c.isDigit() }.take(5) },
@@ -678,7 +750,7 @@ private fun ConfigSection(
                         RaycastInput(
                             value = pasvStart,
                             onValueChange = { pasvStart = it.filter { c -> c.isDigit() }.take(5) },
-                            label = "PASV Start",
+                            label = "Début PASV",
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Next,
                             error = if (showPasvErrors) pasvStartError else null,
@@ -687,7 +759,7 @@ private fun ConfigSection(
                         RaycastInput(
                             value = pasvEnd,
                             onValueChange = { pasvEnd = it.filter { c -> c.isDigit() }.take(5) },
-                            label = "PASV End",
+                            label = "Fin PASV",
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Done,
                             error = if (showPasvErrors) pasvEndError else null,
@@ -696,26 +768,58 @@ private fun ConfigSection(
                     }
                     SettingRow(
                         label = "FTPS (TLS)",
-                        description = "Not available for the built-in server yet",
+                        description = if (ftps) "FTP avec TLS explicite activé" else "Chiffre la connexion et les transferts",
                         trailing = {
-                            RaycastSwitch(checked = false, onCheckedChange = {}, enabled = false)
+                            RaycastSwitch(checked = ftps, onCheckedChange = { ftps = it })
                         }
                     )
-                    SettingRow(label = "Anonymous access", description = "Allow login without password (off by default)", trailing = {
+                    if (ftps) {
+                        val fingerprint = remember(ftps) {
+                            runCatching { FtpsIdentityStore.sha256Fingerprint(context) }
+                                .getOrElse { "Empreinte indisponible : ${it.message ?: "erreur TLS"}" }
+                        }
+                        Text(
+                            "Empreinte TLS SHA-256 (à comparer sur le PC) : $fingerprint",
+                            style = RaycastType.BodySmall.copy(color = colors.TextTertiary)
+                        )
+                    }
+                    SettingRow(label = "Accès anonyme", description = "Autoriser la connexion sans mot de passe (désactivé par défaut)", trailing = {
                         RaycastSwitch(checked = anon, onCheckedChange = { anon = it })
                     })
 
-                    SettingGroupHeader("STORAGE")
+                    SettingGroupHeader("STOCKAGE")
                     SettingRow(
-                        label = "Shared directory",
+                        label = "Lecture seule",
+                        description = if (readOnly)
+                            "Le stockage partagé est consultable ; aucune modification ni suppression."
+                        else
+                            "Modifications et suppressions directes sur les fichiers du téléphone.",
+                        trailing = {
+                            RaycastSwitch(checked = readOnly, onCheckedChange = { readOnly = it })
+                        }
+                    )
+                    if (!readOnly) {
+                        Text(
+                            "Attention : les actions depuis un client FTP toucheront directement les originaux et pourront les supprimer.",
+                            style = RaycastType.BodySmall.copy(color = colors.AccentStart)
+                        )
+                    }
+                    if (readOnly) {
+                        Text(
+                            "Autorise « Gérer tous les fichiers » pour afficher le stockage partagé. Android masque toujours certains dossiers privés d’applications, notamment Android/data et Android/obb.",
+                            style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
+                        )
+                    }
+                    SettingRow(
+                        label = "Dossier racine partagé",
                         description = if (rootPath.isBlank())
-                            "Default: app-private external storage"
+                            "Par défaut : stockage partagé du téléphone"
                         else rootPath,
                         onClick = { pickDirectory.launch(null) },
                         trailing = {
                             Icon(
                                 imageVector = Icons.Filled.Folder,
-                                contentDescription = "Pick folder",
+                                contentDescription = "Choisir un dossier",
                                 tint = colors.AccentAmber,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -727,13 +831,13 @@ private fun ConfigSection(
                             horizontalArrangement = Arrangement.End
                         ) {
                             RaycastButton(
-                                text = "Use default",
+                                text = "Utiliser le dossier par défaut",
                                 onClick = {
                                     rootUri = ""
                                     rootPath = ""
                                     android.widget.Toast.makeText(
                                         context,
-                                        "Reverted to default folder",
+                                        "Dossier par défaut rétabli",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 },
@@ -742,8 +846,8 @@ private fun ConfigSection(
                         }
                     }
 
-                    SettingGroupHeader("PERFORMANCE")
-                    Text("Max connections: ${maxConn.toInt()}", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                    SettingGroupHeader("PERFORMANCES")
+                    Text("Connexions simultanées max. : ${maxConn.toInt()}", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                     Slider(
                         value = maxConn,
                         onValueChange = { maxConn = it },
@@ -755,7 +859,7 @@ private fun ConfigSection(
                             inactiveTrackColor = colors.BorderDefault
                         )
                     )
-                    Text("Chunks: ${chunkCount.toInt()}", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                    Text("Segments : ${chunkCount.toInt()}", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                     Slider(
                         value = chunkCount,
                         onValueChange = { chunkCount = it },
@@ -773,7 +877,7 @@ private fun ConfigSection(
                         horizontalArrangement = Arrangement.spacedBy(RaycastSpacing.md)
                     ) {
                         RaycastButton(
-                            text = "Reset",
+                            text = "Réinitialiser",
                             onClick = {
                                 port = saved.port.toString()
                                 username = saved.username
@@ -783,6 +887,8 @@ private fun ConfigSection(
                                 maxConn = saved.maxConnections.coerceIn(1, 32).toFloat()
                                 chunkCount = saved.chunkCount.coerceIn(2, 32).toFloat()
                                 anon = saved.anonymousAccess
+                                ftps = saved.ftpsEnabled
+                                readOnly = saved.readOnly
                                 pasvStart = saved.pasvPortStart.toString()
                                 pasvEnd = saved.pasvPortEnd.toString()
                                 showErrors = false
@@ -792,13 +898,13 @@ private fun ConfigSection(
                             modifier = Modifier.weight(1f)
                         )
                         RaycastButton(
-                            text = if (state.saving) "Saving…" else "Save",
+                            text = if (state.saving) "Enregistrement…" else "Enregistrer",
                             onClick = {
                                 if (hasErrors) {
                                     showErrors = true
                                     android.widget.Toast.makeText(
                                         context,
-                                        "Please fix the highlighted fields.",
+                                        "Corrigez les champs signalés.",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 } else {
@@ -819,8 +925,7 @@ private fun ConfigSection(
 
 /**
  * Warning banner shown when MANAGE_EXTERNAL_STORAGE isn't granted.
- * Without it, the FTP server can only serve the app's private external dir,
- * which is the empty folder users see in their FTP client.
+ * Without it, the FTP server cannot expose the complete shared storage tree.
  */
 @Composable
 private fun AllFilesAccessBanner(
@@ -834,16 +939,15 @@ private fun AllFilesAccessBanner(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(RaycastSpacing.sm)) {
             Text(
-                "All Files Access required",
+                "Autorisation d’accès à tous les fichiers requise",
                 style = RaycastType.HeadlineMedium.copy(color = colors.AccentAmber)
             )
             Text(
-                "Without this, the FTP root is limited to the app's private folder " +
-                    "(empty by default) and your phone's real files won't be visible.",
+                "Autorise « Gérer tous les fichiers » pour que MobileFTP expose le stockage partagé, en lecture ou en écriture selon le réglage choisi. Android garde certains dossiers privés inaccessibles.",
                 style = RaycastType.BodySmall.copy(color = colors.TextSecondary)
             )
             RaycastButton(
-                text = "Open Settings",
+                text = "Ouvrir les paramètres",
                 onClick = {
                     // Tell the parent to start watching for the result.
                     onOpenSettings()

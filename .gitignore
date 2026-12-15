@@ -1,6 +1,10 @@
 # Build outputs
 build/
 .gradle/
+.toolchain/
+dist/
+__pycache__/
+*.py[cod]
 app/build/
 *.apk
 *.aab
@@ -31,8 +35,18 @@ hs_err_pid*
 
 # Node (for setup.js)
 node_modules/
+pc-companion/.venv/
+pc-companion/dist/
 npm-debug.log*
 yarn-error.log*
 
 # Captures from Android Studio
 captures/
+
+# Generated document previews and presentation work files
+.presentation-build/
+docs/build/
+output/pptx/*.inspect.ndjson
+
+# Local release binaries
+/output/*.exe

@@ -20,7 +20,9 @@ data class TransferJob(
     val md5: String? = null,
     val priority: Int = 0,
     val resumed: Boolean = false,
-    val resumedFromBytes: Long = 0L
+    val resumedFromBytes: Long = 0L,
+    /** SHA-256 of the final local file/source, retained in transfer history. */
+    val sha256: String? = null
 ) {
     val progress: Float
         get() = if (totalBytes <= 0L) 0f else (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)

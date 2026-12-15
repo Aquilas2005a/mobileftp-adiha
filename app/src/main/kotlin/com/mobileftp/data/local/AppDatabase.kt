@@ -17,7 +17,7 @@ import com.mobileftp.data.local.entity.TransferJobEntity
         TransferJobEntity::class,
         TransferChunkEntity::class
     ],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,7 +31,13 @@ abstract class AppDatabase : RoomDatabase() {
         /** Stub migration scaffold for future schema bumps. */
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Reserved for future: add migration ALTER TABLE statements here.
+                db.execSQL("ALTER TABLE connection_profiles ADD COLUMN tlsFingerprint TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfer_jobs ADD COLUMN sha256 TEXT")
             }
         }
     }

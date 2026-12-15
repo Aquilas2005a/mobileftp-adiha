@@ -8,6 +8,9 @@ import com.mobileftp.util.FtpClientException
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPReply
 import org.apache.commons.net.ftp.FTPSClient
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import javax.net.ssl.X509TrustManager
 
 /**
  * P8: Connection pool with borrow/return semantics.
@@ -106,7 +109,24 @@ class FtpConnectionPool(
     fun availableCount(): Int = available.size
 
     private fun createClient(): FTPClient {
-        val client: FTPClient = if (profile.ftps) FTPSClient("TLS", false) else FTPClient()
+        val client: FTPClient = if (profile.ftps) {
+            val ftps = FTPSClient("TLS", false)
+            val pin = profile.tlsFingerprint.replace(":", "").replace(" ", "").uppercase()
+            if (pin.isNotBlank()) {
+                require(pin.matches(Regex("[0-9A-F]{64}"))) { "L’empreinte TLS SHA-256 doit contenir 64 caractères hexadécimaux." }
+                ftps.setTrustManager(object : X509TrustManager {
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
+                    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                        val cert = chain.firstOrNull() ?: throw java.security.cert.CertificateException("Certificat TLS absent")
+                        val actual = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                            .joinToString("") { "%02X".format(it) }
+                        if (actual != pin) throw java.security.cert.CertificateException("Empreinte TLS différente de celle enregistrée")
+                    }
+                })
+            }
+            ftps
+        } else FTPClient()
         // UTF-8 control channel so non-ASCII file names list and transfer correctly.
         client.controlEncoding = "UTF-8"
         SocketTuner.preConnect(client)

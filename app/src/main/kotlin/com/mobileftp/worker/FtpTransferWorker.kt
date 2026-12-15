@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 
 @HiltWorker
 class FtpTransferWorker @AssistedInject constructor(
@@ -66,13 +68,16 @@ class FtpTransferWorker @AssistedInject constructor(
 
         setForeground(buildForegroundInfo(job.fileName, 0))
 
-        val pool = FtpConnectionPool(profile, profile.chunkCount.coerceAtLeast(1))
+        // A single FTP data stream works with ordinary FTP/FTPS servers and avoids
+        // unfinished REST/parallel chunk sessions on mobile and desktop servers.
+        val transferStreams = 1
+        val pool = FtpConnectionPool(profile, transferStreams)
         val throughput = ThroughputMonitor()
         val buffer = AdaptiveBufferEngine()
         val compression = Lz4CompressionEngine(true)
 
         try {
-            pool.warmUp(profile.chunkCount)
+            pool.warmUp(transferStreams)
             throughput.start(targetBytes = job.totalBytes)
             transferRepository.setJobState(jobId, TransferState.ACTIVE)
 
@@ -80,8 +85,9 @@ class FtpTransferWorker @AssistedInject constructor(
 
             // P7: build / resume chunks list
             val existingChunks = transferRepository.listChunks(jobId)
-            val chunks = if (existingChunks.isEmpty()) {
-                transferRepository.saveChunks(buildChunks(jobId, job.totalBytes, job.chunkCount))
+            val chunks = if (existingChunks.size != transferStreams) {
+                transferRepository.deleteChunks(jobId)
+                transferRepository.saveChunks(buildChunks(jobId, job.totalBytes, transferStreams))
                 // Re-read so every chunk carries its generated row id; the freshly built
                 // list had id = 0, so per-chunk progress/MD5 updates never hit a row.
                 transferRepository.listChunks(jobId).sortedBy { it.index }
@@ -121,7 +127,7 @@ class FtpTransferWorker @AssistedInject constructor(
                         remotePath = job.remotePath,
                         localFile = localFile,
                         totalBytes = job.totalBytes,
-                        chunkCount = job.chunkCount,
+                        chunkCount = transferStreams,
                         startOffsets = chunkOffsets,
                         onChunkComplete = { idx, md5 ->
                             chunks.getOrNull(idx)?.let { transferRepository.setChunkMd5(it.id, md5) }
@@ -133,7 +139,7 @@ class FtpTransferWorker @AssistedInject constructor(
                     engine.upload(
                         remotePath = job.remotePath,
                         localFile = localFile,
-                        chunkCount = job.chunkCount,
+                        chunkCount = transferStreams,
                         onChunkComplete = { idx, md5 ->
                             chunks.getOrNull(idx)?.let { transferRepository.setChunkMd5(it.id, md5) }
                         }
@@ -143,7 +149,10 @@ class FtpTransferWorker @AssistedInject constructor(
 
             checkpointJob.cancel()
             transferRepository.setProgress(jobId, totalTransferred)
+            val finalFile = File(job.localPath)
+            transferRepository.setSha256(jobId, sha256(finalFile))
             transferRepository.setJobState(jobId, TransferState.COMPLETED)
+            if (job.direction == TransferDirection.UPLOAD) deleteStagedUpload(job.localPath)
             if (job.direction == TransferDirection.DOWNLOAD) {
                 // Files written straight to Download/ aren't indexed until scanned, so
                 // file managers (e.g. on Meta Quest) didn't show finished downloads.
@@ -157,13 +166,48 @@ class FtpTransferWorker @AssistedInject constructor(
             // WorkManager — don't overwrite the state with FAILED.
             throw c
         } catch (t: Throwable) {
-            transferRepository.setJobState(jobId, TransferState.FAILED, com.mobileftp.util.FtpErrors.describe(t))
-            return Result.failure(workDataOf(KEY_ERROR to (t.message ?: "Transfer error")))
+            val error = com.mobileftp.util.FtpErrors.describe(t)
+            val transient = generateSequence(t) { it.cause }.any {
+                it is IOException || it is java.net.SocketException || it is javax.net.ssl.SSLException
+            } || (t is com.mobileftp.util.FtpClientException &&
+                Regex("(?i)(?:^|\\D)4\\d\\d(?:\\D|$)|timeout|timed out|connection (?:closed|reset|lost)|network is unreachable")
+                    .containsMatchIn(t.message.orEmpty()))
+            if (transient && runAttemptCount < MAX_AUTOMATIC_RETRIES) {
+                transferRepository.setJobState(jobId, TransferState.QUEUED, error)
+                return Result.retry()
+            }
+            transferRepository.setJobState(jobId, TransferState.FAILED, error)
+            return Result.failure(workDataOf(KEY_ERROR to error))
         } finally {
             throughput.stop()
             // Close sockets even when the work was cancelled.
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { pool.closeAll() }
             checkpointScope.cancel()
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02X".format(it) }
+    }
+
+    private fun deleteStagedUpload(localPath: String) {
+        runCatching {
+            val stagingRoot = File(context.cacheDir, "mobileftp-upload-staging").canonicalFile
+            val stagedFile = File(localPath).canonicalFile
+            val rootPrefix = stagingRoot.path + File.separator
+            if (stagedFile.path.startsWith(rootPrefix)) {
+                stagedFile.delete()
+                stagedFile.parentFile?.deleteRecursively()
+            }
         }
     }
 
@@ -251,5 +295,6 @@ class FtpTransferWorker @AssistedInject constructor(
         const val KEY_ERROR: String = "error"
         const val CHANNEL_ID: String = "ftp_transfer_channel"
         const val NOTIFICATION_ID: Int = 2001
+        const val MAX_AUTOMATIC_RETRIES: Int = 5
     }
 }

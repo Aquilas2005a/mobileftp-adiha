@@ -14,6 +14,7 @@ data class ConnectionProfileEntity(
     val password: String,
     val passive: Boolean,
     val ftps: Boolean,
+    val tlsFingerprint: String = "",
     val chunkCount: Int,
     val lastConnectedAt: Long
 ) {
@@ -26,6 +27,7 @@ data class ConnectionProfileEntity(
         password = password,
         passive = passive,
         ftps = ftps,
+        tlsFingerprint = tlsFingerprint,
         chunkCount = chunkCount,
         lastConnectedAt = lastConnectedAt
     )
@@ -40,6 +42,7 @@ data class ConnectionProfileEntity(
             password = p.password,
             passive = p.passive,
             ftps = p.ftps,
+            tlsFingerprint = p.tlsFingerprint,
             chunkCount = p.chunkCount,
             lastConnectedAt = p.lastConnectedAt
         )

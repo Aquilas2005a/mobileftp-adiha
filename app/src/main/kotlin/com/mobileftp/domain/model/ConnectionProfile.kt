@@ -9,6 +9,7 @@ data class ConnectionProfile(
     val password: String,
     val passive: Boolean = true,
     val ftps: Boolean = false,
+    val tlsFingerprint: String = "",
     val chunkCount: Int = 8,
     val lastConnectedAt: Long = 0L
 )

@@ -17,17 +17,17 @@ import javax.net.ssl.SSLException
 object FtpErrors {
 
     fun describe(t: Throwable, profile: ConnectionProfile? = null): String {
-        val target = profile?.let { "${it.host}:${it.port}" } ?: "the server"
+        val target = profile?.let { "${it.host}:${it.port}" } ?: "le serveur"
         val chain = generateSequence(t) { it.cause }.toList()
         fun has(type: Class<*>) = chain.any { type.isInstance(it) }
         return when {
-            t is FtpClientException -> t.message ?: "FTP error"
-            has(UnknownHostException::class.java) -> "Host not found: ${profile?.host ?: ""}. Check the address."
-            has(SocketTimeoutException::class.java) -> "Timed out connecting to $target. Is the server running and reachable?"
-            has(NoRouteToHostException::class.java) -> "No route to $target. Are you on the same network?"
-            has(ConnectException::class.java) -> "Connection refused by $target. Check the host and port."
-            has(SSLException::class.java) -> "TLS handshake failed. Check whether the server supports FTPS (explicit TLS)."
-            has(EOFException::class.java) -> "The server closed the connection unexpectedly."
+            t is FtpClientException -> t.message ?: "Erreur FTP"
+            has(UnknownHostException::class.java) -> "Hôte introuvable : ${profile?.host ?: ""}. Vérifiez l’adresse."
+            has(SocketTimeoutException::class.java) -> "Délai de connexion dépassé pour $target. Vérifiez que le serveur est démarré et accessible."
+            has(NoRouteToHostException::class.java) -> "Aucune route vers $target. Êtes-vous sur le même réseau ?"
+            has(ConnectException::class.java) -> "Connexion refusée par $target. Vérifiez l’hôte et le port."
+            has(SSLException::class.java) -> "Échec de la négociation TLS. Vérifiez que le serveur prend en charge FTPS explicite."
+            has(EOFException::class.java) -> "Le serveur a fermé la connexion de manière inattendue."
             else -> t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
         }
     }

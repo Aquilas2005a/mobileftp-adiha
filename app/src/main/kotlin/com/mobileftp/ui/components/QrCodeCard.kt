@@ -89,7 +89,7 @@ fun QrCodeCard(
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "QR code",
+                    contentDescription = "Code QR",
                     modifier = Modifier
                         .size(180.dp)
                         .clip(RoundedCornerShape(8.dp))
@@ -99,7 +99,7 @@ fun QrCodeCard(
             }
             Text(displayCaption, style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
             Text(
-                if (flashing) "Copied!" else "Tap to copy",
+                if (flashing) "Copié !" else "Touchez pour copier",
                 style = RaycastType.MetaMono.copy(
                     color = if (flashing) colors.AccentGreen else colors.TextTertiary
                 ),

@@ -34,7 +34,7 @@ class TrackingFileSystemView(
     @Volatile
     var sessionId: String? = null
 
-    internal fun report(delta: Long) = tracker.addBytes(sessionId, delta)
+    internal fun report(data: ByteArray, offset: Int, length: Int) = tracker.addBytes(sessionId, data, offset, length)
 
     private fun wrap(file: FtpFile?): FtpFile? = file?.let { TrackingFtpFile(it, this) }
 
@@ -72,28 +72,36 @@ internal class TrackingFtpFile(
 
 internal class CountingInputStream(
     input: InputStream,
-    private val onBytes: (Long) -> Unit
+    private val onBytes: (ByteArray, Int, Int) -> Unit
 ) : FilterInputStream(input) {
-    override fun read(): Int = super.read().also { if (it >= 0) onBytes(1L) }
+    private val singleByte = ByteArray(1)
+    override fun read(): Int = super.read().also { value ->
+        if (value >= 0) {
+            singleByte[0] = value.toByte()
+            onBytes(singleByte, 0, 1)
+        }
+    }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int =
-        `in`.read(b, off, len).also { if (it > 0) onBytes(it.toLong()) }
+        `in`.read(b, off, len).also { if (it > 0) onBytes(b, off, it) }
 
     override fun skip(n: Long): Long = `in`.skip(n)
 }
 
 internal class CountingOutputStream(
     output: OutputStream,
-    private val onBytes: (Long) -> Unit
+    private val onBytes: (ByteArray, Int, Int) -> Unit
 ) : FilterOutputStream(output) {
+    private val singleByte = ByteArray(1)
     override fun write(b: Int) {
         out.write(b)
-        onBytes(1L)
+        singleByte[0] = b.toByte()
+        onBytes(singleByte, 0, 1)
     }
 
     // FilterOutputStream's default writes one byte at a time; go straight to the delegate.
     override fun write(b: ByteArray, off: Int, len: Int) {
         out.write(b, off, len)
-        if (len > 0) onBytes(len.toLong())
+        if (len > 0) onBytes(b, off, len)
     }
 }

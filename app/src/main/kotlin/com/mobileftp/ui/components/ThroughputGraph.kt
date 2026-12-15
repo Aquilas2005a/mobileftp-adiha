@@ -90,9 +90,9 @@ fun ThroughputGraph(
                 .align(Alignment.TopStart),
             horizontalArrangement = Arrangement.spacedBy(RaycastSpacing.sm)
         ) {
-            ThroughputChip("CUR", HumanReadableUtils.bytesPerSecond(currentBps), colors.AccentBlue)
-            ThroughputChip("PK", HumanReadableUtils.bytesPerSecond(peakBps), colors.AccentPurple)
-            ThroughputChip("AVG", HumanReadableUtils.bytesPerSecond(avgBps), colors.TextSecondary)
+            ThroughputChip("ACT", HumanReadableUtils.bytesPerSecond(currentBps), colors.AccentBlue)
+            ThroughputChip("MAX", HumanReadableUtils.bytesPerSecond(peakBps), colors.AccentPurple)
+            ThroughputChip("MOY", HumanReadableUtils.bytesPerSecond(avgBps), colors.TextSecondary)
         }
     }
 }

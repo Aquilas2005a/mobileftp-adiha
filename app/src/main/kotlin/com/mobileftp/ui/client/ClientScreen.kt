@@ -1,5 +1,8 @@
 package com.mobileftp.ui.client
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +47,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mobileftp.domain.model.ConnectionProfile
 import com.mobileftp.ui.components.RaycastButton
@@ -70,6 +76,25 @@ fun ClientScreen(
     val connectedProfile by viewModel.connectedProfile.collectAsState()
     val state by viewModel.state.collectAsState()
     val colors = LocalRaycastColors.current
+    val context = LocalContext.current
+    val qrScanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(viewModel::pairFromQr)
+    }
+    val scanOptions = remember {
+        ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Scanne le QR d’un appareil MobileFTP de confiance")
+            setBeepEnabled(false)
+            setCaptureActivity(PortraitCaptureActivity::class.java)
+            setOrientationLocked(true)
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(state.error) {
+        state.error?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     androidx.compose.runtime.LaunchedEffect(connectedProfile) {
         connectedProfile?.let { onConnected(it) }
@@ -91,8 +116,20 @@ fun ClientScreen(
             verticalArrangement = Arrangement.spacedBy(RaycastSpacing.md)
         ) {
             item {
-                Text("FTP Client", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
-                Text("Saved connections", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                Text("Appareils", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
+                Text("Un appairage pour les deux sens", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                Text("Scanne une fois le QR du compagnon PC. MobileFTP ouvre les fichiers du PC ici et configure automatiquement l’accès retour au téléphone.",
+                    style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+                RaycastButton(
+                    text = "Appairer un appareil",
+                    onClick = { qrScanner.launch(scanOptions) },
+                    style = RaycastButtonStyle.Primary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Le code contient les informations d’accès. Scanne uniquement le QR d’un appareil auquel tu fais confiance.",
+                    style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
+                )
             }
             if (profiles.isEmpty()) {
                 item {
@@ -108,8 +145,8 @@ fun ClientScreen(
                                 tint = colors.AccentStart,
                                 modifier = Modifier.size(32.dp)
                             )
-                            Text("No saved profiles yet", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
-                            Text("Tap + to add your first connection", style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+                            Text("Aucun profil enregistré", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
+                            Text("Touchez + pour saisir une connexion manuellement, sans QR", style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
                         }
                     }
                 }
@@ -134,7 +171,15 @@ fun ClientScreen(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(err, style = RaycastType.BodySmall.copy(color = colors.AccentStart))
-                            Text("Tap to dismiss", style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                RaycastButton(
+                                    text = "Ouvrir le Wi-Fi",
+                                    onClick = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },
+                                    style = RaycastButtonStyle.Secondary
+                                )
+                                Text("Connecte les deux appareils au même Wi-Fi ou hotspot.",
+                                    style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+                            }
                         }
                     }
                 }
@@ -184,13 +229,35 @@ fun ClientScreen(
             containerColor = colors.SurfaceElevated,
             titleContentColor = colors.TextPrimary,
             textContentColor = colors.TextSecondary,
-            title = { Text("Delete connection?", style = RaycastType.HeadlineMedium) },
-            text = { Text("\"${profile.name}\" (${profile.host}:${profile.port}) will be removed.", style = RaycastType.BodySmall) },
+            title = { Text("Supprimer cette connexion ?", style = RaycastType.HeadlineMedium) },
+            text = { Text("« ${profile.name} » (${profile.host}:${profile.port}) sera supprimée.", style = RaycastType.BodySmall) },
             confirmButton = {
-                RaycastButton(text = "Delete", onClick = { viewModel.confirmDelete() }, style = RaycastButtonStyle.Destructive)
+                RaycastButton(text = "Supprimer", onClick = { viewModel.confirmDelete() }, style = RaycastButtonStyle.Destructive)
             },
             dismissButton = {
-                RaycastButton(text = "Cancel", onClick = { viewModel.cancelDelete() }, style = RaycastButtonStyle.Secondary)
+                RaycastButton(text = "Annuler", onClick = { viewModel.cancelDelete() }, style = RaycastButtonStyle.Secondary)
+            }
+        )
+    }
+
+    state.pendingTlsTrust?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelTlsTrust() },
+            containerColor = colors.SurfaceElevated,
+            titleContentColor = colors.TextPrimary,
+            textContentColor = colors.TextSecondary,
+            title = { Text("Vérifier le certificat FTPS", style = RaycastType.HeadlineMedium) },
+            text = {
+                Text(
+                    "Empreinte SHA-256 détectée pour ${pending.profile.host}:\n\n${pending.fingerprint.chunked(2).joinToString(":")}\n\nConfirme seulement si elle correspond au compagnon auquel tu veux te connecter. Elle sera enregistrée pour les prochaines connexions.",
+                    style = RaycastType.BodySmall
+                )
+            },
+            confirmButton = {
+                RaycastButton(text = "Faire confiance et connecter", onClick = { viewModel.confirmTlsTrust() }, style = RaycastButtonStyle.Primary)
+            },
+            dismissButton = {
+                RaycastButton(text = "Annuler", onClick = { viewModel.cancelTlsTrust() }, style = RaycastButtonStyle.Secondary)
             }
         )
     }
@@ -209,7 +276,7 @@ private fun FloatingFab(onClick: () -> Unit) {
     ) {
         Icon(
             imageVector = Icons.Filled.Add,
-            contentDescription = "Add",
+            contentDescription = "Ajouter",
             tint = colors.PrimaryButtonText
         )
     }
@@ -249,14 +316,14 @@ private fun ProfileCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RaycastButton(
-                        text = "Edit",
+                        text = "Modifier",
                         onClick = onEdit,
                         enabled = !connecting,
                         style = RaycastButtonStyle.Secondary,
                         leading = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(14.dp)) }
                     )
                     RaycastButton(
-                        text = "Delete",
+                        text = "Supprimer",
                         onClick = onDelete,
                         enabled = !connecting,
                         style = RaycastButtonStyle.Destructive,
@@ -272,14 +339,14 @@ private fun ProfileCard(
                 Text(
                     if (profile.lastConnectedAt > 0L)
                         "Last connected ${HumanReadableUtils.relative(profile.lastConnectedAt)}"
-                    else "Never connected",
+                    else "Jamais connectée",
                     style = RaycastType.MetaMono.copy(color = colors.TextTertiary),
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 RaycastButton(
-                    text = if (connecting) "Connecting…" else "Connect",
+                    text = if (connecting) "Connexion…" else "Se connecter",
                     onClick = onConnect,
                     style = RaycastButtonStyle.Primary,
                     enabled = !anyConnecting
@@ -307,7 +374,8 @@ private fun ConnectionSheet(
     var username by remember(key) { mutableStateOf(existing?.username ?: "") }
     var password by remember(key) { mutableStateOf(existing?.password ?: "") }
     var passive by remember(key) { mutableStateOf(existing?.passive ?: true) }
-    var ftps by remember(key) { mutableStateOf(existing?.ftps ?: false) }
+    var ftps by remember(key) { mutableStateOf(existing?.ftps ?: true) }
+    var tlsFingerprint by remember(key) { mutableStateOf(existing?.tlsFingerprint ?: "") }
     var chunks by remember(key) {
         mutableStateOf((existing?.chunkCount ?: 8).coerceIn(ConfigValidators.MIN_CHUNKS, ConfigValidators.MAX_CHUNKS).toString())
     }
@@ -335,14 +403,14 @@ private fun ConnectionSheet(
         verticalArrangement = Arrangement.spacedBy(RaycastSpacing.md)
     ) {
         Text(
-            if (existing == null) "New Connection" else "Edit Connection",
+            if (existing == null) "Nouvelle connexion" else "Modifier la connexion",
             style = RaycastType.HeadlineMedium.copy(color = colors.TextPrimary)
         )
 
         RaycastInput(
             value = name,
             onValueChange = { name = it.take(ConfigValidators.MAX_PROFILE_NAME); touched = touched + "name" },
-            label = "Profile name",
+            label = "Nom du profil",
             placeholder = "Home NAS",
             imeAction = ImeAction.Next,
             enabled = !saving,
@@ -365,7 +433,7 @@ private fun ConnectionSheet(
                 }
                 touched = touched + "host"
             },
-            label = "Host",
+            label = "Hôte ou adresse IP",
             placeholder = "192.168.1.10",
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Next,
@@ -391,7 +459,7 @@ private fun ConnectionSheet(
             RaycastInput(
                 value = chunks,
                 onValueChange = { chunks = it.filter { c -> c.isDigit() }.take(2); touched = touched + "chunks" },
-                label = "Chunks",
+                label = "Segments",
                 placeholder = "8",
                 keyboardType = KeyboardType.Number,
                 imeAction = ImeAction.Next,
@@ -400,10 +468,14 @@ private fun ConnectionSheet(
                 modifier = Modifier.weight(1f)
             )
         }
+        Text(
+            "Pour éviter les blocages sur les serveurs FTP variés, les transferts utilisent actuellement un seul flux. Le réglage Segments n’est pas appliqué aux transferts.",
+            style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
+        )
         RaycastInput(
             value = username,
             onValueChange = { username = it.take(ConfigValidators.MAX_USERNAME); touched = touched + "username" },
-            label = "Username",
+            label = "Identifiant",
             placeholder = "anonymous",
             imeAction = ImeAction.Next,
             enabled = !saving,
@@ -413,7 +485,7 @@ private fun ConnectionSheet(
         RaycastInput(
             value = password,
             onValueChange = { password = it.take(ConfigValidators.MAX_PASSWORD); touched = touched + "password" },
-            label = "Password",
+            label = "Mot de passe",
             isPassword = true,
             imeAction = ImeAction.Done,
             enabled = !saving,
@@ -427,12 +499,15 @@ private fun ConnectionSheet(
             )
         }
 
-        SettingRow(label = "PASV Mode", description = "Recommended for most networks", trailing = {
+        SettingRow(label = "Mode PASV", description = "Recommandé pour la plupart des réseaux", trailing = {
             RaycastSwitch(checked = passive, onCheckedChange = { passive = it }, enabled = !saving)
         })
-        SettingRow(label = "FTPS (TLS)", description = "Explicit TLS — encrypts control & data channels", trailing = {
+        SettingRow(label = "FTPS (TLS)", description = "TLS explicite — chiffre les canaux de commande et de données", trailing = {
             RaycastSwitch(checked = ftps, onCheckedChange = { ftps = it }, enabled = !saving)
         })
+        if (ftps) {
+            Text("L’empreinte TLS est détectée automatiquement. Vérifie-la une fois avant de faire confiance au serveur.", style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
+        }
 
         externalError?.let {
             Text(it, style = RaycastType.BodySmall.copy(color = colors.AccentStart))
@@ -443,14 +518,14 @@ private fun ConnectionSheet(
             horizontalArrangement = Arrangement.spacedBy(RaycastSpacing.md)
         ) {
             RaycastButton(
-                text = "Cancel",
+                text = "Annuler",
                 onClick = onDismiss,
                 style = RaycastButtonStyle.Secondary,
                 enabled = !saving,
                 modifier = Modifier.weight(1f)
             )
             RaycastButton(
-                text = if (saving) "Saving…" else "Save",
+                text = if (saving) "Enregistrement…" else "Enregistrer",
                 onClick = {
                     submitted = true
                     if (!isValid) return@RaycastButton
@@ -465,6 +540,7 @@ private fun ConnectionSheet(
                             password = password,
                             passive = passive,
                             ftps = ftps,
+                            tlsFingerprint = tlsFingerprint.replace(":", "").uppercase(),
                             chunkCount = chunks.trim().toInt(),
                             lastConnectedAt = existing?.lastConnectedAt ?: 0L
                         )

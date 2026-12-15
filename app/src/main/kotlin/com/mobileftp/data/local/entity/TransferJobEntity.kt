@@ -24,7 +24,8 @@ data class TransferJobEntity(
     val md5: String?,
     val priority: Int,
     val resumed: Boolean,
-    val resumedFromBytes: Long
+    val resumedFromBytes: Long,
+    val sha256: String? = null
 ) {
     fun toDomain(): TransferJob = TransferJob(
         id = id,
@@ -43,7 +44,8 @@ data class TransferJobEntity(
         md5 = md5,
         priority = priority,
         resumed = resumed,
-        resumedFromBytes = resumedFromBytes
+        resumedFromBytes = resumedFromBytes,
+        sha256 = sha256
     )
 
     companion object {
@@ -64,7 +66,8 @@ data class TransferJobEntity(
             md5 = j.md5,
             priority = j.priority,
             resumed = j.resumed,
-            resumedFromBytes = j.resumedFromBytes
+            resumedFromBytes = j.resumedFromBytes,
+            sha256 = j.sha256
         )
     }
 }

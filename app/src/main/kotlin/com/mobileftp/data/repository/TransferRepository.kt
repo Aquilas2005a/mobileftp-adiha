@@ -1,5 +1,7 @@
 package com.mobileftp.data.repository
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.mobileftp.data.local.dao.TransferChunkDao
 import com.mobileftp.data.local.dao.TransferJobDao
 import com.mobileftp.data.local.entity.TransferChunkEntity
@@ -15,6 +17,7 @@ import javax.inject.Singleton
 
 @Singleton
 class TransferRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val jobDao: TransferJobDao,
     private val chunkDao: TransferChunkDao
 ) {
@@ -59,16 +62,38 @@ class TransferRepository @Inject constructor(
         jobDao.updatePriority(id, priority)
     }
 
+    suspend fun setSha256(id: Long, sha256: String) {
+        jobDao.updateSha256(id, sha256, System.currentTimeMillis())
+    }
+
     suspend fun deleteJob(id: Long) {
+        jobDao.getById(id)?.let(::deleteStagedUpload)
         jobDao.deleteById(id)
     }
 
     suspend fun clearFinished() {
+        jobDao.getFinished().forEach(::deleteStagedUpload)
         jobDao.clearFinished()
+    }
+
+    private fun deleteStagedUpload(job: TransferJobEntity) {
+        if (job.direction != "UPLOAD") return
+        runCatching {
+            val root = java.io.File(context.cacheDir, "mobileftp-upload-staging").canonicalFile
+            val file = java.io.File(job.localPath).canonicalFile
+            if (file.path.startsWith(root.path + java.io.File.separator)) {
+                file.delete()
+                file.parentFile?.deleteRecursively()
+            }
+        }
     }
 
     suspend fun getJob(id: Long): TransferJob? = jobDao.getById(id)?.toDomain()
 
     suspend fun listChunks(jobId: Long): List<TransferChunk> =
         chunkDao.listForJob(jobId).map { it.toDomain() }
+
+    suspend fun deleteChunks(jobId: Long) {
+        chunkDao.deleteForJob(jobId)
+    }
 }

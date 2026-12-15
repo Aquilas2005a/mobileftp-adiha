@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.max
 
 data class TransferQueueState(
     val active: List<TransferJob> = emptyList(),
@@ -32,11 +33,23 @@ class TransferQueueViewModel @Inject constructor(
     private val resumeUseCase: ResumeTransferUseCase
 ) : ViewModel() {
 
+    private val speedSamples = mutableMapOf<Long, Pair<Long, Long>>()
+
     val state: StateFlow<TransferQueueState> = repository.observeJobs().map { jobs ->
+        val now = System.currentTimeMillis()
+        val activeJobs = jobs.filter { it.state == TransferState.ACTIVE }
+        val speed = activeJobs.sumOf { job ->
+            val previous = speedSamples.put(job.id, job.transferredBytes to now)
+            if (previous == null) 0L else
+                (job.transferredBytes - previous.first).coerceAtLeast(0L) * 1000L /
+                    max(1L, now - previous.second)
+        }
+        speedSamples.keys.retainAll(activeJobs.map { it.id }.toSet())
         TransferQueueState(
             active = jobs.filter { it.state == TransferState.ACTIVE },
             pending = jobs.filter { it.state == TransferState.QUEUED || it.state == TransferState.PAUSED },
-            completed = jobs.filter { it.state in setOf(TransferState.COMPLETED, TransferState.FAILED, TransferState.CANCELLED) }
+            completed = jobs.filter { it.state in setOf(TransferState.COMPLETED, TransferState.FAILED, TransferState.CANCELLED) },
+            totalSpeedBps = speed
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), TransferQueueState())
 

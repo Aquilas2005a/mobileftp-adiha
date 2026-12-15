@@ -44,9 +44,18 @@ class ServerStatsFtplet(
     }
 
     override fun afterCommand(session: FtpSession, request: FtpRequest, reply: FtpReply?): FtpletResult? {
-        when (request.command?.uppercase()) {
+        val command = request.command?.uppercase()
+        when (command) {
             "STOR", "APPE", "STOU", "RETR" ->
                 tracker.transferFinished(session.key, reply?.code ?: 0, reply?.message)
+        }
+        if (command == "LIST" || command == "NLST" || command == "MLSD") {
+            tracker.listingFinished(
+                session.key,
+                request.argument,
+                reply?.code ?: 0,
+                reply?.message
+            )
         }
         return super.afterCommand(session, request, reply)
     }

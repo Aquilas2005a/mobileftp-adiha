@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.mobileftp.domain.model.ChunkProgress
 import com.mobileftp.domain.model.ChunkState
 import com.mobileftp.domain.model.TransferDirection
@@ -118,12 +119,12 @@ fun TransferCard(
                 )
                 if (job.resumed) {
                     Text(
-                        "Resumed from ${(job.resumedFromBytes * 100 / job.totalBytes.coerceAtLeast(1L))}%",
+                        "Reprise à ${(job.resumedFromBytes * 100 / job.totalBytes.coerceAtLeast(1L))}%",
                         style = RaycastType.MetaMono.copy(color = colors.AccentAmber)
                     )
                 }
                 Text(
-                    job.state.name,
+                    "${localizedState(job.state)} · ${(job.progress * 100f).roundToInt()}%",
                     style = RaycastType.MetaMono.copy(
                         color = when (job.state) {
                             TransferState.COMPLETED -> colors.AccentGreen
@@ -170,10 +171,30 @@ fun TransferCard(
                             style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
                         )
                     }
+                    job.sha256?.let { checksum ->
+                        Text(
+                            "SHA-256 : $checksum",
+                            style = RaycastType.MetaMono.copy(color = colors.TextTertiary),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    job.error?.let { error ->
+                        Text("Détail : $error", style = RaycastType.MetaMono.copy(color = colors.AccentStart))
+                    }
                 }
             }
         }
     }
+}
+
+private fun localizedState(state: TransferState): String = when (state) {
+    TransferState.QUEUED -> "En attente"
+    TransferState.ACTIVE -> "En cours"
+    TransferState.PAUSED -> "En pause"
+    TransferState.COMPLETED -> "Terminé"
+    TransferState.FAILED -> "Échec"
+    TransferState.CANCELLED -> "Annulé"
 }
 
 

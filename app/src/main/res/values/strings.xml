@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MobileFTP</string>
-    <string name="tagline">Light-Speed File Transfer</string>
-    <string name="server_channel_name">FTP Server</string>
-    <string name="server_channel_description">Persistent notification while the FTP server is running</string>
-    <string name="transfer_channel_name">Transfers</string>
-    <string name="transfer_channel_description">Background file transfer progress</string>
+    <string name="tagline">Partage de fichiers local</string>
+    <string name="server_channel_name">Serveur FTP</string>
+    <string name="server_channel_description">Notification permanente pendant le fonctionnement du serveur FTP</string>
+    <string name="transfer_channel_name">Transferts</string>
+    <string name="transfer_channel_description">Progression des transferts de fichiers en arrière-plan</string>
+    <string name="developer_credit">Développé par ADIHA Aquilas Angelo</string>
 </resources>

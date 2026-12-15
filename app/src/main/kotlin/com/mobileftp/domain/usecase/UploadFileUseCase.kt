@@ -1,6 +1,9 @@
 package com.mobileftp.domain.usecase
 
 import androidx.work.Data
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -10,6 +13,7 @@ import com.mobileftp.domain.model.TransferJob
 import com.mobileftp.domain.model.TransferState
 import com.mobileftp.worker.FtpTransferWorker
 import java.io.File
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 class UploadFileUseCase @Inject constructor(
@@ -41,6 +45,8 @@ class UploadFileUseCase @Inject constructor(
         val id = transfers.insertJob(job)
         val request = OneTimeWorkRequestBuilder<FtpTransferWorker>()
             .setInputData(Data.Builder().putLong(FtpTransferWorker.KEY_JOB_ID, id).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .addTag("ftp-transfer")
             .build()
         workManager.enqueueUniqueWork(

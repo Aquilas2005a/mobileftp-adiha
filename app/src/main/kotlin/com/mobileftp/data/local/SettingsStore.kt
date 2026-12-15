@@ -50,6 +50,7 @@ class SettingsStore(
         val ANON = booleanPreferencesKey("anonymous")
         val CHUNKS = intPreferencesKey("chunk_count")
         val FTPS = booleanPreferencesKey("ftps_enabled")
+        val READ_ONLY = booleanPreferencesKey("server_read_only")
         val COMPRESSION_ENABLED = booleanPreferencesKey("compression_enabled")
         val ADAPTIVE_BUFFER = booleanPreferencesKey("adaptive_buffer")
         /**
@@ -92,7 +93,8 @@ class SettingsStore(
             maxConnectionsPerIp = prefs[Keys.MAX_PER_IP] ?: 4,
             anonymousAccess = prefs[Keys.ANON] ?: false,
             chunkCount = prefs[Keys.CHUNKS] ?: 8,
-            ftpsEnabled = prefs[Keys.FTPS] ?: false
+            ftpsEnabled = prefs[Keys.FTPS] ?: defaults.ftpsEnabled,
+            readOnly = prefs[Keys.READ_ONLY] ?: defaults.readOnly
         )
     }
 
@@ -115,6 +117,7 @@ class SettingsStore(
             prefs[Keys.ANON] = config.anonymousAccess
             prefs[Keys.CHUNKS] = config.chunkCount
             prefs[Keys.FTPS] = config.ftpsEnabled
+            prefs[Keys.READ_ONLY] = config.readOnly
         }
     }
 

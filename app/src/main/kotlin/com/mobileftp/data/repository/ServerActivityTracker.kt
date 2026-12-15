@@ -1,5 +1,8 @@
 package com.mobileftp.data.repository
 
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -19,7 +22,8 @@ data class ServerTransfer(
     val finishedAt: Long? = null,
     val status: ServerTransferStatus = ServerTransferStatus.ACTIVE,
     /** FTP reply for a failed transfer, e.g. "426 Data connection error". */
-    val error: String? = null
+    val error: String? = null,
+    val sha256: String? = null
 ) {
     /** Average speed over the life of the transfer, in bytes per second. */
     fun averageBps(now: Long = System.currentTimeMillis()): Long {
@@ -33,7 +37,17 @@ data class ServerActivitySnapshot(
     val clients: List<ConnectedClient>,
     /** Active transfers first, then the most recent finished ones. */
     val transfers: List<ServerTransfer>,
-    val totalBytes: Long
+    val totalBytes: Long,
+    val lastListing: ListingEvent? = null
+)
+
+data class ListingEvent(
+    val clientIp: String,
+    val path: String,
+    val successful: Boolean,
+    val replyCode: Int,
+    val detail: String?,
+    val finishedAt: Long
 )
 
 /**
@@ -45,16 +59,82 @@ data class ServerActivitySnapshot(
  */
 class ServerActivityTracker(
     private val clock: () -> Long = System::currentTimeMillis,
-    private val maxFinished: Int = MAX_FINISHED
+    private val maxFinished: Int = MAX_FINISHED,
+    private val historyFile: File? = null
 ) {
     private val clients = ConcurrentHashMap<String, ConnectedClient>()
     private val active = ConcurrentHashMap<String, ActiveTransfer>()
     private val finished = ArrayDeque<ServerTransfer>()
     private val totalBytes = AtomicLong(0L)
     private val nextId = AtomicLong(1L)
+    @Volatile private var lastListing: ListingEvent? = null
+
+    init {
+        loadHistory()
+    }
+
+    private fun loadHistory() {
+        val file = historyFile ?: return
+        runCatching {
+            val saved = JSONArray(file.readText())
+            synchronized(finished) {
+                for (index in 0 until minOf(saved.length(), maxFinished)) {
+                    val row = saved.getJSONObject(index)
+                    val transfer = ServerTransfer(
+                        id = row.optLong("id"),
+                        sessionId = row.optString("sessionId"),
+                        clientIp = row.optString("clientIp"),
+                        fileName = row.optString("fileName"),
+                        direction = ServerTransferDirection.valueOf(row.optString("direction")),
+                        bytes = row.optLong("bytes"),
+                        startedAt = row.optLong("startedAt"),
+                        finishedAt = row.optLong("finishedAt"),
+                        status = ServerTransferStatus.valueOf(row.optString("status")),
+                        error = row.optString("error").takeIf { it.isNotBlank() },
+                        sha256 = row.optString("sha256").takeIf { it.isNotBlank() }
+                    )
+                    finished.addLast(transfer)
+                    totalBytes.addAndGet(transfer.bytes)
+                    nextId.updateAndGet { current -> maxOf(current, transfer.id + 1L) }
+                }
+            }
+        }
+    }
+
+    private fun persistHistory() {
+        val file = historyFile ?: return
+        runCatching {
+            val rows = synchronized(finished) {
+                JSONArray().also { array ->
+                    finished.forEach { item ->
+                        array.put(JSONObject()
+                            .put("id", item.id)
+                            .put("sessionId", item.sessionId)
+                            .put("clientIp", item.clientIp)
+                            .put("fileName", item.fileName)
+                            .put("direction", item.direction.name)
+                            .put("bytes", item.bytes)
+                            .put("startedAt", item.startedAt)
+                            .put("finishedAt", item.finishedAt ?: clock())
+                            .put("status", item.status.name)
+                            .put("error", item.error.orEmpty())
+                            .put("sha256", item.sha256.orEmpty()))
+                    }
+                }
+            }
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, file.name + ".part")
+            temporary.writeText(rows.toString())
+            if (!temporary.renameTo(file)) {
+                file.writeText(rows.toString())
+                temporary.delete()
+            }
+        }
+    }
 
     private class ActiveTransfer(val base: ServerTransfer) {
         val bytes = AtomicLong(0L)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
         fun snapshot(): ServerTransfer = base.copy(bytes = bytes.get())
     }
 
@@ -87,6 +167,20 @@ class ServerActivityTracker(
         }
     }
 
+    /** Keeps the last directory-list result visible after a short FTP session ends. */
+    fun listingFinished(sessionId: String, path: String?, replyCode: Int, replyMessage: String?) {
+        val client = clients[sessionId]
+        val successful = replyCode in 200..299
+        lastListing = ListingEvent(
+            clientIp = client?.ip ?: "?",
+            path = path?.takeIf { it.isNotBlank() } ?: "/",
+            successful = successful,
+            replyCode = replyCode,
+            detail = replyMessage?.trim()?.takeIf { it.isNotBlank() },
+            finishedAt = clock()
+        )
+    }
+
     fun onDisconnect(sessionId: String) {
         clients.remove(sessionId)
         // A client that drops mid-transfer never gets an "end" callback.
@@ -111,11 +205,12 @@ class ServerActivityTracker(
     }
 
     /** Called from the data connection thread for every chunk read or written. */
-    fun addBytes(sessionId: String?, delta: Long) {
-        if (sessionId == null || delta <= 0L) return
+    fun addBytes(sessionId: String?, data: ByteArray, offset: Int, length: Int) {
+        if (sessionId == null || length <= 0) return
         val transfer = active[sessionId] ?: return
-        transfer.bytes.addAndGet(delta)
-        totalBytes.addAndGet(delta)
+        transfer.digest.update(data, offset, length)
+        transfer.bytes.addAndGet(length.toLong())
+        totalBytes.addAndGet(length.toLong())
     }
 
     fun transferFinished(sessionId: String, replyCode: Int, replyMessage: String?) {
@@ -127,11 +222,13 @@ class ServerActivityTracker(
     }
 
     private fun finish(transfer: ActiveTransfer, status: ServerTransferStatus, error: String?) {
-        val done = transfer.snapshot().copy(finishedAt = clock(), status = status, error = error)
+        val checksum = transfer.digest.digest().joinToString("") { "%02X".format(it) }
+        val done = transfer.snapshot().copy(finishedAt = clock(), status = status, error = error, sha256 = checksum)
         synchronized(finished) {
             finished.addFirst(done)
             while (finished.size > maxFinished) finished.removeLast()
         }
+        persistHistory()
     }
 
     fun snapshot(): ServerActivitySnapshot {
@@ -141,7 +238,7 @@ class ServerActivityTracker(
             .sortedBy { it.connectedAt }
             .map { c -> c.copy(currentTransfer = bySession[c.sessionId]) }
         val recent = synchronized(finished) { finished.toList() }
-        return ServerActivitySnapshot(clientList, activeNow + recent, totalBytes.get())
+        return ServerActivitySnapshot(clientList, activeNow + recent, totalBytes.get(), lastListing)
     }
 
     /** Called when the server stops: sessions are gone, history is kept for the dashboard. */
@@ -155,9 +252,10 @@ class ServerActivityTracker(
     fun resetCounters() {
         totalBytes.set(0L)
         synchronized(finished) { finished.clear() }
+        persistHistory()
     }
 
     companion object {
-        const val MAX_FINISHED: Int = 20
+        const val MAX_FINISHED: Int = 200
     }
 }

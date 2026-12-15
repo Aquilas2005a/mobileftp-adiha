@@ -51,13 +51,13 @@ fun NetworkBadge(
         else -> colors.TextTertiary
     }
     val label = when (info?.kind) {
-        NetworkKind.WIFI_DIRECT -> "WiFi Direct"
-        NetworkKind.WIFI_5GHZ -> "WiFi 5GHz"
-        NetworkKind.WIFI_24GHZ -> "WiFi 2.4GHz"
-        NetworkKind.USB_ETHERNET -> "USB Ethernet"
-        NetworkKind.HOTSPOT -> "Hotspot"
-        NetworkKind.CELLULAR -> "Cellular"
-        NetworkKind.UNKNOWN, null -> "Offline"
+        NetworkKind.WIFI_DIRECT -> "Wi-Fi Direct"
+        NetworkKind.WIFI_5GHZ -> "Wi-Fi 5 GHz"
+        NetworkKind.WIFI_24GHZ -> "Wi-Fi 2,4 GHz"
+        NetworkKind.USB_ETHERNET -> "Ethernet USB"
+        NetworkKind.HOTSPOT -> "Point d’accès"
+        NetworkKind.CELLULAR -> "Réseau mobile"
+        NetworkKind.UNKNOWN, null -> "Hors ligne"
     }
     val icon = when (info?.kind) {
         NetworkKind.WIFI_DIRECT, NetworkKind.WIFI_5GHZ, NetworkKind.WIFI_24GHZ -> Icons.Filled.Wifi

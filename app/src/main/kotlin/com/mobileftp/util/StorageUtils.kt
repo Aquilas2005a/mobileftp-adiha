@@ -58,12 +58,21 @@ object StorageUtils {
             if (!exists()) mkdirs()
         }
 
+    /** Legacy private workspace for temporary app-side data; it is not the FTP server root. */
+    fun temporaryWorkspace(context: Context): File =
+        File(context.filesDir, "temporary_workspace").apply {
+            if (!exists()) mkdirs()
+        }
+
     /**
      * Phone's "Internal storage" root (/storage/emulated/0/). This is what users
      * mean by "my files" — DCIM, Downloads, Documents, etc.
      * Only readable when MANAGE_EXTERNAL_STORAGE is granted on Android 11+.
      */
     fun sharedStorageRoot(): File = Environment.getExternalStorageDirectory()
+
+    /** True when Android grants broad access to shared user storage. */
+    fun hasAllFilesAccess(): Boolean = PermissionUtils.hasManageStorage()
 
     /**
      * Resolve the best default FTP root for the device, preferring shared

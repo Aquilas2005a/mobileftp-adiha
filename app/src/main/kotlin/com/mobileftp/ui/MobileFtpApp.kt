@@ -50,9 +50,9 @@ import com.mobileftp.ui.theme.ThemePreference
 import com.mobileftp.ui.transfers.TransferQueueScreen
 
 enum class Tab(val title: String, val icon: ImageVector) {
-    SERVER("Server", Icons.Filled.Storage),
-    TRANSFERS("Transfers", Icons.Filled.SwapVerticalCircle),
-    CLIENT("Client", Icons.Filled.Cloud)
+    SERVER("Serveur", Icons.Filled.Storage),
+    TRANSFERS("Transferts", Icons.Filled.SwapVerticalCircle),
+    DEVICES("Appareils", Icons.Filled.Cloud)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,9 +62,10 @@ fun MobileFtpApp(
     onSetTheme: (ThemePreference) -> Unit
 ) {
     val colors = LocalRaycastColors.current
-    var currentTab by remember { mutableStateOf(Tab.SERVER) }
+    var currentTab by remember { mutableStateOf(Tab.DEVICES) }
     val clientVm: ClientViewModel = hiltViewModel()
     val connectedProfile by clientVm.connectedProfile.collectAsState()
+    val clientState by clientVm.state.collectAsState()
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -98,11 +99,12 @@ fun MobileFtpApp(
                         }
                     )
                     Tab.TRANSFERS -> TransferQueueScreen()
-                    Tab.CLIENT -> {
+                    Tab.DEVICES -> {
                         val profile = connectedProfile
                         if (profile != null) {
                             FileBrowserScreen(
                                 profile = profile,
+                                reciprocalAccessReady = clientState.reciprocalAccessReady,
                                 onDisconnect = { clientVm.disconnect() }
                             )
                         } else {

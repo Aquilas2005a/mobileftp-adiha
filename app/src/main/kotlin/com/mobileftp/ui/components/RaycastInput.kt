@@ -149,7 +149,7 @@ fun RaycastInput(
             if (isPassword) {
                 Icon(
                     imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                    contentDescription = if (passwordVisible) "Masquer le mot de passe" else "Afficher le mot de passe",
                     tint = colors.TextSecondary,
                     modifier = Modifier
                         .padding(start = RaycastSpacing.sm)

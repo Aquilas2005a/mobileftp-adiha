@@ -15,6 +15,10 @@ import org.apache.commons.net.ftp.FTPFile
 import org.apache.commons.net.ftp.FTPReply
 import com.mobileftp.util.FtpClientException
 import org.apache.commons.net.ftp.FTPSClient
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,6 +36,36 @@ class FtpClientRepository @Inject constructor() {
 
     fun activePool(): FtpConnectionPool? = pool
 
+    /** Reads a self-signed FTPS certificate so the user can trust it once without typing its pin. */
+    suspend fun discoverTlsFingerprint(profile: ConnectionProfile): String = withContext(Dispatchers.IO) {
+        require(profile.ftps) { "FTPS doit être activé pour détecter l’empreinte TLS." }
+        val client = FingerprintDiscoveryClient()
+        client.setTrustManager(object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                if (chain.isEmpty()) throw java.security.cert.CertificateException("Certificat TLS absent")
+            }
+        })
+        SocketTuner.preConnect(client)
+        try {
+            client.connect(profile.host, profile.port)
+            SocketTuner.postConnect(client)
+            client.peerFingerprint()
+        } finally {
+            runCatching { if (client.isConnected) client.disconnect() }
+        }
+    }
+
+    private class FingerprintDiscoveryClient : FTPSClient("TLS", false) {
+        fun peerFingerprint(): String {
+            val certificate = ((`_socket_` as? SSLSocket)?.session?.peerCertificates?.firstOrNull()) as? X509Certificate
+                ?: throw FtpClientException("Le serveur n’a pas présenté de certificat TLS.")
+            return MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02X".format(it) }
+        }
+    }
+
     suspend fun connect(profile: ConnectionProfile): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             disconnectInternal()
@@ -45,6 +79,21 @@ class FtpClientRepository @Inject constructor() {
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) { disconnectInternal() }
+
+    /** Detects the companion's pairing extension without relying on a QR profile name. */
+    suspend fun isMobileFtpCompanion(): Boolean = withContext(Dispatchers.IO) {
+        val activePool = pool ?: return@withContext false
+        val client = activePool.borrow()
+        try {
+            val code = client.sendCommand("SITE", "MOBILEFTP_CAPABILITIES")
+            FTPReply.isPositiveCompletion(code) &&
+                client.replyString.orEmpty().contains("MOBILEFTP_PAIR=1", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        } finally {
+            activePool.release(client)
+        }
+    }
 
     private suspend fun disconnectInternal() {
         pool?.closeAll()
@@ -77,6 +126,24 @@ class FtpClientRepository @Inject constructor() {
         }
     }
 
+    /** Sends the phone's FTPS endpoint to the paired PC over the already pinned session. */
+    suspend fun publishPairedEndpoint(payload: ByteArray) = withContext(Dispatchers.IO) {
+        val activePool = pool ?: throw FtpClientException("Not connected")
+        val client = activePool.borrow()
+        try {
+            val encoded = android.util.Base64.encodeToString(
+                payload,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            )
+            val code = client.sendCommand("SITE", "MOBILEFTP_PAIR $encoded")
+            if (!FTPReply.isPositiveCompletion(code)) {
+                throw replyError(client, "Publication du retour vers le téléphone impossible")
+            }
+        } finally {
+            activePool.release(client)
+        }
+    }
+
     suspend fun mkdir(path: String, name: String): Boolean = withContext(Dispatchers.IO) {
         val activePool = pool ?: throw FtpClientException("Not connected")
         val client = activePool.borrow()
@@ -99,6 +166,17 @@ class FtpClientRepository @Inject constructor() {
                 activePool.release(client)
             }
         }
+
+    suspend fun move(remotePath: String, destinationPath: String): Boolean = withContext(Dispatchers.IO) {
+        val activePool = pool ?: throw FtpClientException("Not connected")
+        val client = activePool.borrow()
+        try {
+            client.rename(remotePath, destinationPath)
+                .also { ok -> if (!ok) throw replyError(client, "Move failed") }
+        } finally {
+            activePool.release(client)
+        }
+    }
 
     suspend fun delete(file: RemoteFile): Boolean = withContext(Dispatchers.IO) {
         val activePool = pool ?: throw FtpClientException("Not connected")

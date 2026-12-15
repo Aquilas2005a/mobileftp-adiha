@@ -19,6 +19,9 @@ interface TransferJobDao {
     @Query("SELECT * FROM transfer_jobs WHERE id = :id")
     suspend fun getById(id: Long): TransferJobEntity?
 
+    @Query("SELECT * FROM transfer_jobs WHERE state IN ('COMPLETED','FAILED','CANCELLED')")
+    suspend fun getFinished(): List<TransferJobEntity>
+
     @Query("SELECT * FROM transfer_jobs WHERE id = :id")
     fun observeById(id: Long): Flow<TransferJobEntity?>
 
@@ -36,6 +39,9 @@ interface TransferJobDao {
 
     @Query("UPDATE transfer_jobs SET priority = :priority WHERE id = :id")
     suspend fun updatePriority(id: Long, priority: Int)
+
+    @Query("UPDATE transfer_jobs SET sha256 = :sha256, updatedAt = :ts WHERE id = :id")
+    suspend fun updateSha256(id: Long, sha256: String, ts: Long)
 
     @Query("DELETE FROM transfer_jobs WHERE id = :id")
     suspend fun deleteById(id: Long)

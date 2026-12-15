@@ -615,3 +615,5 @@ Made with ❤️ by [Aditya](https://github.com/adityabhalsod) ·
 Kotlin · Jetpack Compose · MVVM + Hilt
 
 </div>
+
+> Édition française : consultez [README.fr.md](README.fr.md) pour l’état des modifications, les limites actuelles et les instructions de compilation.

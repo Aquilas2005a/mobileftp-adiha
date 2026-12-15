@@ -35,9 +35,9 @@ object ConfigValidators {
 
     /** Validates a port typed as text. [min] lets the server require >= 1024. */
     fun validatePort(text: String, min: Int = MIN_PORT, label: String = "Port"): String? {
-        if (text.isBlank()) return "$label is required"
-        val value = text.trim().toIntOrNull() ?: return "$label must be a number"
-        if (value < min || value > MAX_PORT) return "$label must be between $min and $MAX_PORT"
+        if (text.isBlank()) return "$label est obligatoire"
+        val value = text.trim().toIntOrNull() ?: return "$label doit être un nombre"
+        if (value < min || value > MAX_PORT) return "$label doit être compris entre $min et $MAX_PORT"
         return null
     }
 
@@ -46,7 +46,7 @@ object ConfigValidators {
     // ---------------------------------------------------------------------
 
     fun validateProfileName(name: String): String? =
-        if (name.trim().length > MAX_PROFILE_NAME) "Name must be at most $MAX_PROFILE_NAME characters" else null
+        if (name.trim().length > MAX_PROFILE_NAME) "Le nom ne peut pas dépasser $MAX_PROFILE_NAME caractères" else null
 
     /**
      * Validates a host name, IPv4 or IPv6 address. Expects the value to have
@@ -54,42 +54,42 @@ object ConfigValidators {
      */
     fun validateHost(host: String): String? {
         val h = host.trim()
-        if (h.isEmpty()) return "Host is required"
-        if (h.any { it.isWhitespace() }) return "Host must not contain spaces"
-        if (h.contains('/') || h.contains('@')) return "Enter only the host name or IP address"
+        if (h.isEmpty()) return "L’adresse du serveur est obligatoire"
+        if (h.any { it.isWhitespace() }) return "L’adresse ne doit pas contenir d’espaces"
+        if (h.contains('/') || h.contains('@')) return "Saisissez uniquement le nom d’hôte ou l’adresse IP"
 
         IPV4.matchEntire(h)?.let { m ->
             val ok = m.groupValues.drop(1).all { (it.toIntOrNull() ?: 256) in 0..255 }
-            return if (ok) null else "Invalid IPv4 address"
+            return if (ok) null else "Adresse IPv4 invalide"
         }
         if (h.contains(':')) {
-            return if (IPV6.matches(h)) null else "Invalid IPv6 address"
+            return if (IPV6.matches(h)) null else "Adresse IPv6 invalide"
         }
-        if (h.length > 253) return "Host name is too long"
+        if (h.length > 253) return "Le nom d’hôte est trop long"
         // All-numeric dotted strings that didn't match IPV4 (e.g. "192.168.1") are typos.
-        if (h.all { it.isDigit() || it == '.' }) return "Invalid IPv4 address"
+        if (h.all { it.isDigit() || it == '.' }) return "Adresse IPv4 invalide"
         val labels = h.trimEnd('.').split('.')
-        if (labels.any { !HOSTNAME_LABEL.matches(it) }) return "Invalid host name"
+        if (labels.any { !HOSTNAME_LABEL.matches(it) }) return "Nom d’hôte invalide"
         return null
     }
 
     fun validateChunks(text: String): String? {
-        if (text.isBlank()) return "Chunks is required"
-        val value = text.trim().toIntOrNull() ?: return "Chunks must be a number"
-        if (value !in MIN_CHUNKS..MAX_CHUNKS) return "Chunks must be between $MIN_CHUNKS and $MAX_CHUNKS"
+        if (text.isBlank()) return "Le nombre de segments est obligatoire"
+        val value = text.trim().toIntOrNull() ?: return "Le nombre de segments doit être un nombre"
+        if (value !in MIN_CHUNKS..MAX_CHUNKS) return "Le nombre de segments doit être compris entre $MIN_CHUNKS et $MAX_CHUNKS"
         return null
     }
 
     fun validateClientUsername(username: String): String? {
         val u = username.trim()
-        if (u.length > MAX_USERNAME) return "Username must be at most $MAX_USERNAME characters"
-        if (u.any { it.isWhitespace() }) return "Username must not contain spaces"
+        if (u.length > MAX_USERNAME) return "Le nom d’utilisateur ne peut pas dépasser $MAX_USERNAME caractères"
+        if (u.any { it.isWhitespace() }) return "Le nom d’utilisateur ne doit pas contenir d’espaces"
         return null
     }
 
     fun validateClientPassword(password: String): String? {
-        if (password.length > MAX_PASSWORD) return "Password must be at most $MAX_PASSWORD characters"
-        if (password.contains('\n') || password.contains('\r')) return "Password must not contain line breaks"
+        if (password.length > MAX_PASSWORD) return "Le mot de passe ne peut pas dépasser $MAX_PASSWORD caractères"
+        if (password.contains('\n') || password.contains('\r')) return "Le mot de passe ne doit pas contenir de retour à la ligne"
         return null
     }
 
@@ -125,19 +125,19 @@ object ConfigValidators {
 
     fun validateServerUsername(username: String): String? {
         val u = username.trim()
-        if (u.isEmpty()) return "Username is required"
-        if (u.length > MAX_USERNAME) return "Username must be at most $MAX_USERNAME characters"
-        if (u.equals("anonymous", ignoreCase = true)) return "\"anonymous\" is reserved — use the Anonymous access switch"
+        if (u.isEmpty()) return "Le nom d’utilisateur est obligatoire"
+        if (u.length > MAX_USERNAME) return "Le nom d’utilisateur ne peut pas dépasser $MAX_USERNAME caractères"
+        if (u.equals("anonymous", ignoreCase = true)) return "« anonymous » est réservé ; activez l’accès anonyme"
         if (!u.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }) {
-            return "Use only letters, digits, '.', '_' or '-'"
+            return "Utilisez uniquement des lettres, des chiffres, « . », « _ » ou « - »"
         }
         return null
     }
 
     fun validateServerPassword(password: String): String? {
-        if (password.length < MIN_SERVER_PASSWORD) return "Password must be at least $MIN_SERVER_PASSWORD characters"
-        if (password.length > MAX_PASSWORD) return "Password must be at most $MAX_PASSWORD characters"
-        if (password.any { it == '\n' || it == '\r' }) return "Password must not contain line breaks"
+        if (password.length < MIN_SERVER_PASSWORD) return "Le mot de passe doit contenir au moins $MIN_SERVER_PASSWORD caractères"
+        if (password.length > MAX_PASSWORD) return "Le mot de passe ne peut pas dépasser $MAX_PASSWORD caractères"
+        if (password.any { it == '\n' || it == '\r' }) return "Le mot de passe ne doit pas contenir de retour à la ligne"
         return null
     }
 
@@ -150,9 +150,9 @@ object ConfigValidators {
         if (startErr != null || endErr != null) return startErr to endErr
         val start = startText.trim().toInt()
         val end = endText.trim().toInt()
-        if (start > end) return null to "PASV end must be ≥ PASV start"
+        if (start > end) return null to "Le port final doit être supérieur ou égal au port initial"
         if (controlPort != null && controlPort in start..end) {
-            return "Range must not include the server port ($controlPort)" to null
+            return "La plage ne doit pas inclure le port du serveur ($controlPort)" to null
         }
         return null to null
     }
@@ -163,11 +163,11 @@ object ConfigValidators {
 
     fun validateRemoteName(name: String): String? {
         val n = name.trim()
-        if (n.isEmpty()) return "Name is required"
-        if (n == "." || n == "..") return "Invalid name"
-        if (n.contains('/') || n.contains('\\')) return "Name must not contain / or \\"
-        if (n.any { it == '\n' || it == '\r' || it == '\u0000' }) return "Name contains invalid characters"
-        if (n.length > 255) return "Name is too long"
+        if (n.isEmpty()) return "Le nom est obligatoire"
+        if (n == "." || n == "..") return "Nom invalide"
+        if (n.contains('/') || n.contains('\\')) return "Le nom ne doit pas contenir de séparateur de chemin"
+        if (n.any { it == '\n' || it == '\r' || it == '\u0000' }) return "Le nom contient des caractères invalides"
+        if (n.length > 255) return "Le nom est trop long"
         return null
     }
 }

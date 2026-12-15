@@ -9,8 +9,8 @@ import kotlin.math.pow
 
 object HumanReadableUtils {
 
-    private val dateFormat = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.US)
-    private val shortDateFormat = SimpleDateFormat("MMM d HH:mm", Locale.US)
+    private val dateFormat = SimpleDateFormat("d MMM yyyy · HH:mm", Locale.FRENCH)
+    private val shortDateFormat = SimpleDateFormat("d MMM HH:mm", Locale.FRENCH)
 
     fun bytes(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
@@ -41,13 +41,13 @@ object HumanReadableUtils {
         if (epochMillis <= 0L) "—" else shortDateFormat.format(Date(epochMillis))
 
     fun relative(epochMillis: Long, now: Long = System.currentTimeMillis()): String {
-        if (epochMillis <= 0L) return "never"
+        if (epochMillis <= 0L) return "jamais"
         val diff = abs(now - epochMillis)
         return when {
-            diff < 60_000L -> "just now"
-            diff < 3_600_000L -> "${diff / 60_000L}m ago"
-            diff < 86_400_000L -> "${diff / 3_600_000L}h ago"
-            diff < 30L * 86_400_000L -> "${diff / 86_400_000L}d ago"
+            diff < 60_000L -> "à l’instant"
+            diff < 3_600_000L -> "il y a ${diff / 60_000L} min"
+            diff < 86_400_000L -> "il y a ${diff / 3_600_000L} h"
+            diff < 30L * 86_400_000L -> "il y a ${diff / 86_400_000L} j"
             else -> shortTimestamp(epochMillis)
         }
     }

@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Upload
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,17 +64,27 @@ import java.io.File
 @Composable
 fun FileBrowserScreen(
     profile: ConnectionProfile,
+    reciprocalAccessReady: Boolean,
     onDisconnect: () -> Unit,
     viewModel: FileBrowserViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
     val colors = LocalRaycastColors.current
+    val visibleFiles = remember(state.files, state.searchQuery) {
+        if (state.searchQuery.isBlank()) state.files
+        else state.files.filter { it.name.contains(state.searchQuery.trim(), ignoreCase = true) }
+    }
 
     LaunchedEffect(profile.id) {
         viewModel.load("/")
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+    val uploadPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.uploadUris(uris, profile.id, profile.chunkCount)
+    }
     LaunchedEffect(state.message) {
         state.message?.let {
             android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
@@ -87,6 +100,7 @@ fun FileBrowserScreen(
     var showContextSheet by remember { mutableStateOf<RemoteFile?>(null) }
     var pendingDelete by remember { mutableStateOf<List<RemoteFile>?>(null) }
     var showRenameDialog by remember { mutableStateOf<RemoteFile?>(null) }
+    var showMoveDialog by remember { mutableStateOf<RemoteFile?>(null) }
     var showMkdirDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -95,6 +109,20 @@ fun FileBrowserScreen(
             .background(colors.Surface)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            RaycastCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = RaycastSpacing.lg, vertical = RaycastSpacing.xs)
+            ) {
+                Text(
+                    text = if (reciprocalAccessReady) {
+                        "Appairage MobileFTP actif dans les deux sens : tu parcours le PC ici ; le compagnon PC peut parcourir les fichiers accessibles du téléphone."
+                    } else {
+                        "Tu parcours les fichiers de cet appareil distant. Pour l’accès automatique dans les deux sens, appaire le compagnon MobileFTP avec son QR."
+                    },
+                    style = RaycastType.MetaMono.copy(color = colors.TextSecondary)
+                )
+            }
             // Header — title takes the remaining width (ellipsized) so the action
             // buttons are never pushed off-screen on narrow phones.
             Row(
@@ -122,19 +150,25 @@ fun FileBrowserScreen(
                 // so repeated taps can't stack requests.
                 HeaderIconButton(
                     icon = Icons.Filled.Sync,
-                    contentDescription = "Sync folder",
+                    contentDescription = "Synchroniser le dossier",
                     enabled = !state.loading,
                     onClick = { viewModel.refresh() }
                 )
                 HeaderIconButton(
                     icon = Icons.Filled.CreateNewFolder,
-                    contentDescription = "New folder",
+                    contentDescription = "Nouveau dossier",
                     enabled = !state.busy && !state.loading,
                     onClick = { showMkdirDialog = true }
                 )
                 HeaderIconButton(
+                    icon = Icons.Filled.Upload,
+                    contentDescription = "Envoyer des fichiers dans ce dossier",
+                    enabled = !state.busy && !state.loading,
+                    onClick = { uploadPicker.launch(arrayOf("*/*")) }
+                )
+                HeaderIconButton(
                     icon = Icons.AutoMirrored.Filled.Logout,
-                    contentDescription = "Disconnect",
+                    contentDescription = "Déconnecter",
                     tint = colors.AccentStart,
                     onClick = onDisconnect
                 )
@@ -145,6 +179,19 @@ fun FileBrowserScreen(
                 path = state.path,
                 onNavigate = { viewModel.navigate(it) }
             )
+            RaycastInput(
+                value = state.searchQuery,
+                onValueChange = viewModel::setSearchQuery,
+                placeholder = "Rechercher dans ce dossier",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = RaycastSpacing.lg)
+            )
+            if (profile.name == "PC MobileFTP" && state.path == "/") {
+                Text(
+                    "Pour envoyer des fichiers vers le PC, ouvre MobileFTP-Copies puis touche l’icône d’envoi.",
+                    style = RaycastType.MetaMono.copy(color = colors.TextSecondary),
+                    modifier = Modifier.padding(horizontal = RaycastSpacing.lg, vertical = RaycastSpacing.sm)
+                )
+            }
 
             Box(
                 modifier = Modifier
@@ -162,15 +209,29 @@ fun FileBrowserScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, tint = colors.TextSecondary, modifier = Modifier.height(16.dp))
-                SortChip("Name", state.sortField == SortField.NAME) { viewModel.setSort(SortField.NAME) }
-                SortChip("Size", state.sortField == SortField.SIZE) { viewModel.setSort(SortField.SIZE) }
+                SortChip("Nom", state.sortField == SortField.NAME) { viewModel.setSort(SortField.NAME) }
+                SortChip("Taille", state.sortField == SortField.SIZE) { viewModel.setSort(SortField.SIZE) }
                 SortChip("Date", state.sortField == SortField.DATE) { viewModel.setSort(SortField.DATE) }
                 Box(modifier = Modifier.weight(1f))
                 Text(
-                    "${state.files.size} items",
+                    "${visibleFiles.size} fichier(s)",
                     style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
                 )
             }
+
+            Text(
+                state.listingStatus,
+                style = RaycastType.MetaMono.copy(
+                    color = when {
+                        state.error != null -> colors.AccentStart
+                        state.loading -> colors.AccentBlue
+                        else -> colors.TextSecondary
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = RaycastSpacing.lg, vertical = 2.dp),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             if (state.loading || state.busy) {
                 LinearProgressIndicator(
@@ -197,7 +258,7 @@ fun FileBrowserScreen(
                             modifier = Modifier.weight(1f)
                         )
                         RaycastButton(
-                            text = "Retry",
+                            text = "Réessayer",
                             onClick = { viewModel.refresh() },
                             style = RaycastButtonStyle.Secondary,
                             enabled = !state.loading
@@ -212,28 +273,33 @@ fun FileBrowserScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Loading…", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
+                    Text("Chargement…", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
                 }
             } else if (state.files.isEmpty() && state.error == null) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("Empty directory", style = RaycastType.BodyMedium.copy(color = colors.TextTertiary))
+                    Text("Dossier vide", style = RaycastType.BodyMedium.copy(color = colors.TextTertiary))
+                }
+            } else if (visibleFiles.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Aucun fichier ne correspond à la recherche.", style = RaycastType.BodyMedium.copy(color = colors.TextTertiary))
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 88.dp)
                 ) {
-                    items(state.files, key = { it.path }) { file ->
+                    items(visibleFiles, key = { it.path }) { file ->
                         FileBrowserRow(
                             file = file,
                             selected = file.path in state.selected,
                             multiSelectMode = state.multiSelectMode,
                             onClick = {
                                 if (state.multiSelectMode) viewModel.toggleSelect(file)
-                                else viewModel.navigateInto(file)
+                                else if (file.isDirectory) viewModel.navigateInto(file)
+                                else showContextSheet = file
                             },
                             onLongPress = {
                                 if (state.multiSelectMode) viewModel.toggleSelect(file)
@@ -288,6 +354,10 @@ fun FileBrowserScreen(
                     showRenameDialog = file
                     showContextSheet = null
                 },
+                onMove = {
+                    showMoveDialog = file
+                    showContextSheet = null
+                },
                 onDelete = {
                     pendingDelete = listOf(file)
                     showContextSheet = null
@@ -304,14 +374,14 @@ fun FileBrowserScreen(
             textContentColor = colors.TextSecondary,
             title = {
                 Text(
-                    if (files.size == 1) "Delete ${files.first().name}?" else "Delete ${files.size} items?",
+                    if (files.size == 1) "Supprimer ${files.first().name} ?" else "Supprimer ${files.size} éléments ?",
                     style = RaycastType.HeadlineMedium
                 )
             },
-            text = { Text("This cannot be undone.", style = RaycastType.BodySmall) },
+            text = { Text("Cette action est irréversible.", style = RaycastType.BodySmall) },
             confirmButton = {
                 RaycastButton(
-                    text = "Delete",
+                    text = "Supprimer",
                     onClick = {
                         viewModel.delete(files)
                         pendingDelete = null
@@ -320,15 +390,15 @@ fun FileBrowserScreen(
                 )
             },
             dismissButton = {
-                RaycastButton(text = "Cancel", onClick = { pendingDelete = null }, style = RaycastButtonStyle.Secondary)
+                RaycastButton(text = "Annuler", onClick = { pendingDelete = null }, style = RaycastButtonStyle.Secondary)
             }
         )
     }
 
     if (showMkdirDialog) {
         InputDialog(
-            title = "New folder",
-            placeholder = "Folder name",
+            title = "Nouveau dossier",
+            placeholder = "Nom du dossier",
             existingNames = state.files.map { it.name }.toSet(),
             onDismiss = { showMkdirDialog = false },
             onConfirm = { name ->
@@ -340,14 +410,26 @@ fun FileBrowserScreen(
 
     showRenameDialog?.let { file ->
         InputDialog(
-            title = "Rename ${file.name}",
-            placeholder = "New name",
+            title = "Renommer ${file.name}",
+            placeholder = "Nouveau nom",
             initial = file.name,
             existingNames = state.files.map { it.name }.toSet() - file.name,
             onDismiss = { showRenameDialog = null },
             onConfirm = { newName ->
                 viewModel.rename(file, newName)
                 showRenameDialog = null
+            }
+        )
+    }
+
+    showMoveDialog?.let { file ->
+        MoveDialog(
+            file = file,
+            initialDirectory = file.path.substringBeforeLast('/', "/").ifBlank { "/" },
+            onDismiss = { showMoveDialog = null },
+            onConfirm = { directory ->
+                viewModel.move(file, directory)
+                showMoveDialog = null
             }
         )
     }
@@ -392,7 +474,7 @@ private fun MultiSelectBar(
     ) {
         Icon(
             Icons.Filled.Close,
-            contentDescription = "Cancel",
+            contentDescription = "Annuler",
             tint = colors.TextSecondary,
             modifier = Modifier.clickable(onClick = onCancel).height(20.dp)
         )
@@ -402,14 +484,14 @@ private fun MultiSelectBar(
             modifier = Modifier.weight(1f)
         )
         RaycastButton(
-            text = "Download",
+            text = "Télécharger",
             onClick = onDownload,
             enabled = !busy && count > 0,
             style = RaycastButtonStyle.Primary,
             leading = { Icon(Icons.Filled.Download, null, modifier = Modifier.size(14.dp)) }
         )
         RaycastButton(
-            text = "Delete",
+            text = "Supprimer",
             onClick = onDelete,
             enabled = !busy && count > 0,
             style = RaycastButtonStyle.Destructive,
@@ -423,6 +505,7 @@ private fun ContextMenu(
     file: RemoteFile,
     onDownload: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = LocalRaycastColors.current
@@ -436,25 +519,74 @@ private fun ContextMenu(
         Text(file.path, style = RaycastType.MetaMono.copy(color = colors.TextTertiary))
         if (!file.isDirectory) {
             RaycastButton(
-                text = "Download",
+                text = "Télécharger",
                 onClick = onDownload,
                 style = RaycastButtonStyle.Primary,
                 modifier = Modifier.fillMaxWidth()
             )
         }
         RaycastButton(
-            text = "Rename",
+            text = "Renommer",
             onClick = onRename,
             style = RaycastButtonStyle.Secondary,
             modifier = Modifier.fillMaxWidth()
         )
         RaycastButton(
-            text = "Delete",
+            text = "Déplacer vers…",
+            onClick = onMove,
+            style = RaycastButtonStyle.Secondary,
+            modifier = Modifier.fillMaxWidth()
+        )
+        RaycastButton(
+            text = "Supprimer",
             onClick = onDelete,
             style = RaycastButtonStyle.Destructive,
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+@Composable
+private fun MoveDialog(
+    file: RemoteFile,
+    initialDirectory: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val colors = LocalRaycastColors.current
+    var directory by remember(file.path) { mutableStateOf(initialDirectory) }
+    val invalid = directory.isBlank() || directory.split('/').any { it == ".." }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.SurfaceElevated,
+        titleContentColor = colors.TextPrimary,
+        textContentColor = colors.TextSecondary,
+        title = { Text("Déplacer ${file.name}", style = RaycastType.HeadlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Saisis le chemin FTP du dossier de destination.", style = RaycastType.BodySmall)
+                RaycastInput(
+                    value = directory,
+                    onValueChange = { directory = it },
+                    placeholder = "/Documents",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    error = if (invalid) "Chemin invalide ou contenant '..'." else null
+                )
+            }
+        },
+        confirmButton = {
+            RaycastButton(
+                text = "Déplacer",
+                onClick = { onConfirm(directory) },
+                enabled = !invalid,
+                style = RaycastButtonStyle.Primary
+            )
+        },
+        dismissButton = {
+            RaycastButton(text = "Annuler", onClick = onDismiss, style = RaycastButtonStyle.Secondary)
+        }
+    )
 }
 
 @Composable
@@ -470,7 +602,7 @@ private fun InputDialog(
     var text by remember { mutableStateOf(initial) }
     var touched by remember { mutableStateOf(false) }
     val error = ConfigValidators.validateRemoteName(text)
-        ?: if (text.trim() in existingNames) "An item with this name already exists" else null
+        ?: if (text.trim() in existingNames) "Un élément portant ce nom existe déjà" else null
     val unchanged = text.trim() == initial
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
@@ -496,7 +628,7 @@ private fun InputDialog(
             )
         },
         dismissButton = {
-            RaycastButton(text = "Cancel", onClick = onDismiss, style = RaycastButtonStyle.Secondary)
+            RaycastButton(text = "Annuler", onClick = onDismiss, style = RaycastButtonStyle.Secondary)
         }
     )
 }

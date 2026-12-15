@@ -1,5 +1,9 @@
 package com.mobileftp.ui.client
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobileftp.data.repository.FtpClientRepository
@@ -14,10 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import com.mobileftp.util.FtpClientException
 import com.mobileftp.util.FtpErrors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import javax.inject.Inject
 
 enum class SortField { NAME, SIZE, DATE }
@@ -32,7 +39,10 @@ data class FileBrowserState(
     val multiSelectMode: Boolean = false,
     val sortField: SortField = SortField.NAME,
     val sortOrder: SortOrder = SortOrder.ASC,
+    val searchQuery: String = "",
     val refreshing: Boolean = false,
+    /** Persistent status for the most recent remote-directory listing. */
+    val listingStatus: String = "",
     /** True while mkdir / rename / delete is running. */
     val busy: Boolean = false,
     /** One-shot message (operation result) shown as a Toast. */
@@ -44,7 +54,8 @@ class FileBrowserViewModel @Inject constructor(
     private val listUseCase: ListDirectoryUseCase,
     private val downloadUseCase: DownloadFileUseCase,
     private val uploadUseCase: UploadFileUseCase,
-    private val clientRepo: FtpClientRepository
+    private val clientRepo: FtpClientRepository,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FileBrowserState())
@@ -67,7 +78,8 @@ class FileBrowserViewModel @Inject constructor(
                 path = path,
                 loading = true,
                 refreshing = isRefresh,
-                error = null
+                error = null,
+                listingStatus = "Lecture de ${path.ifBlank { "/" }}…"
             )
             val result = listUseCase(path)
             ensureActive()
@@ -77,7 +89,12 @@ class FileBrowserViewModel @Inject constructor(
                     refreshing = false,
                     files = sort(list, _state.value.sortField, _state.value.sortOrder),
                     selected = emptySet(),
-                    multiSelectMode = false
+                    multiSelectMode = false,
+                    listingStatus = if (list.isEmpty()) {
+                        "Listage terminé : dossier vide (${path.ifBlank { "/" }})."
+                    } else {
+                        "Listage terminé : ${list.size} élément(s) dans ${path.ifBlank { "/" }}."
+                    }
                 )
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -86,7 +103,8 @@ class FileBrowserViewModel @Inject constructor(
                     path = if (hadListing && previousPath != path) previousPath else path,
                     loading = false,
                     refreshing = false,
-                    error = FtpErrors.describe(it)
+                    error = FtpErrors.describe(it),
+                    listingStatus = "Échec du listage de ${path.ifBlank { "/" }} : ${FtpErrors.describe(it)}"
                 )
             }
         }
@@ -135,6 +153,28 @@ class FileBrowserViewModel @Inject constructor(
             sortOrder = newOrder,
             files = sort(_state.value.files, field, newOrder)
         )
+    }
+
+    fun setSearchQuery(query: String) {
+        _state.value = _state.value.copy(searchQuery = query)
+    }
+
+    fun move(file: RemoteFile, destinationDirectory: String) {
+        val directory = destinationDirectory.trim().ifBlank { "/" }.let {
+            if (it.startsWith("/")) it else "/$it"
+        }.replace(Regex("/{2,}"), "/").trimEnd('/').ifBlank { "/" }
+        if (file.isDirectory && directory.startsWith(file.path.trimEnd('/') + "/")) {
+            _state.value = _state.value.copy(message = "Un dossier ne peut pas être déplacé dans lui-même.")
+            return
+        }
+        val destination = if (directory == "/") "/${file.name}" else "$directory/${file.name}"
+        if (destination == file.path) {
+            _state.value = _state.value.copy(message = "Le fichier est déjà dans ce dossier.")
+            return
+        }
+        runOperation("Déplacement terminé : ${file.name}") {
+            clientRepo.move(file.path, destination)
+        }
     }
 
     fun mkdir(name: String) = runOperation("Folder created") {
@@ -221,8 +261,67 @@ class FileBrowserViewModel @Inject constructor(
 
     fun uploadFiles(files: List<File>, profileId: Long, chunkCount: Int) {
         viewModelScope.launch {
-            files.forEach { f -> uploadUseCase(profileId, f, _state.value.path, chunkCount) }
+            val targetPath = _state.value.path
+            runCatching { files.forEach { f -> uploadUseCase(profileId, f, targetPath, 1) } }
+                .onSuccess { _state.value = _state.value.copy(message = "Envoi ajouté à Transferts.") }
+                .onFailure { _state.value = _state.value.copy(message = "Envoi impossible : ${FtpErrors.describe(it)}") }
         }
+    }
+
+    /** Copies picker URIs to app-private staging, then queues uploads to the open remote folder. */
+    fun uploadUris(uris: List<Uri>, profileId: Long, chunkCount: Int) {
+        val targetPath = _state.value.path
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, message = null)
+            val queued = mutableSetOf<File>()
+            try {
+                val staged = withContext(Dispatchers.IO) {
+                    val root = File(context.cacheDir, UPLOAD_STAGING_DIR).apply { mkdirs() }
+                    uris.map { uri ->
+                        val displayName = context.contentResolver.query(
+                            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "fichier"
+                        val safeName = displayName.substringAfterLast('/').substringAfterLast('\\')
+                            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            .ifBlank { "fichier" }
+                        val itemDir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
+                        val target = File(itemDir, safeName)
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: throw FtpClientException("Impossible de lire $displayName")
+                        input.use { source -> target.outputStream().use { output -> source.copyTo(output) } }
+                        target
+                    }
+                }
+                staged.forEach { file ->
+                    uploadUseCase(profileId, file, targetPath, 1)
+                    queued += file
+                }
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "${queued.size} envoi(s) ajouté(s) à Transferts."
+                )
+            } catch (error: Exception) {
+                withContext(Dispatchers.IO) {
+                    // Queued files belong to their workers; remove only staged files not queued.
+                    val root = File(context.cacheDir, UPLOAD_STAGING_DIR)
+                    root.listFiles()?.forEach { dir ->
+                        val stagedFile = dir.listFiles()?.firstOrNull()
+                        if (stagedFile != null && stagedFile !in queued) dir.deleteRecursively()
+                    }
+                }
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = "Envoi impossible : ${FtpErrors.describe(error)}"
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val UPLOAD_STAGING_DIR = "mobileftp-upload-staging"
     }
 
     private fun parentPath(path: String): String {

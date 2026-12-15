@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.mobileftp.data.local.SettingsStore
 import com.mobileftp.data.repository.ConnectedClient
 import com.mobileftp.data.repository.FtpServerRepository
+import com.mobileftp.data.repository.ListingEvent
 import com.mobileftp.data.repository.ServerStatus
 import com.mobileftp.data.repository.ServerTransfer
 import com.mobileftp.domain.model.NetworkInterfaceInfo
@@ -44,6 +45,7 @@ data class ServerScreenState(
     val bytesTransferred: Long = 0L,
     /** Uploads/downloads made by clients connected to this server (active first). */
     val transfers: List<ServerTransfer> = emptyList(),
+    val lastListing: ListingEvent? = null,
     val throughput: com.mobileftp.domain.model.ThroughputSnapshot =
         com.mobileftp.domain.model.ThroughputSnapshot(0L, 0L, 0L, emptyList(), 0L),
     val error: String? = null,
@@ -95,7 +97,8 @@ class ServerViewModel @Inject constructor(
         ) { status, runningConfig, persistedConfig, clients, lastError ->
             val activeConfig = if (status == ServerStatus.RUNNING) runningConfig else persistedConfig
             val activePath = activeConfig.rootDirectoryPath.ifBlank {
-                StorageUtils.bestDefaultRoot(context).absolutePath
+                if (PermissionUtils.hasManageStorage()) StorageUtils.sharedStorageRoot().absolutePath
+                else StorageUtils.appPrivateRoot(context).absolutePath
             }
             val previous = _state.value
             _state.value = previous.copy(
@@ -131,6 +134,10 @@ class ServerViewModel @Inject constructor(
             _state.value = _state.value.copy(transfers = transfers)
         }.launchIn(viewModelScope)
 
+        serverRepository.lastListing.onEach { listing ->
+            _state.value = _state.value.copy(lastListing = listing)
+        }.launchIn(viewModelScope)
+
         throughputMonitor.snapshot.onEach { snap ->
             _state.value = _state.value.copy(throughput = snap)
         }.launchIn(viewModelScope)
@@ -148,6 +155,12 @@ class ServerViewModel @Inject constructor(
 
     fun startServer() {
         if (_state.value.lifecyclePending || _state.value.status == ServerStatus.STARTING) return
+        if (!PermissionUtils.hasManageStorage()) {
+            _state.value = _state.value.copy(
+                message = "Autorise « Gérer tous les fichiers » dans les paramètres Android pour parcourir le stockage partagé. Android masque toujours certains dossiers privés des applications."
+            )
+            return
+        }
         val invalid = validate(_state.value.savedConfig)
         if (invalid != null) {
             _state.value = _state.value.copy(message = "Fix the configuration first: $invalid")
@@ -215,7 +228,8 @@ class ServerViewModel @Inject constructor(
         val granted = PermissionUtils.hasManageStorage()
         val current = _state.value
         val activePath = current.config.rootDirectoryPath.ifBlank {
-            StorageUtils.bestDefaultRoot(context).absolutePath
+            if (granted) StorageUtils.sharedStorageRoot().absolutePath
+            else StorageUtils.appPrivateRoot(context).absolutePath
         }
         _state.value = current.copy(
             hasAllFilesAccess = granted,

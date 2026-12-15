@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.mobileftp.domain.model.ServerConfig
 import com.mobileftp.util.StorageUtils
+import com.mobileftp.util.FtpsIdentityStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import org.apache.ftpserver.ftplet.Authority
 import org.apache.ftpserver.ftplet.Ftplet
 import org.apache.ftpserver.ftplet.FtpException
 import org.apache.ftpserver.listener.ListenerFactory
+import org.apache.ftpserver.ssl.SslConfigurationFactory
 import org.apache.ftpserver.usermanager.PropertiesUserManagerFactory
 import org.apache.ftpserver.usermanager.SaltedPasswordEncryptor
 import org.apache.ftpserver.usermanager.impl.BaseUser
@@ -79,7 +81,12 @@ class FtpServerRepository @Inject constructor(
     /** Active server-side transfers first, then the most recent finished ones. */
     val transfers: StateFlow<List<ServerTransfer>> = _transfers.asStateFlow()
 
-    private val activity = ServerActivityTracker()
+    private val _lastListing = MutableStateFlow<ListingEvent?>(null)
+    val lastListing: StateFlow<ListingEvent?> = _lastListing.asStateFlow()
+
+    private val activity = ServerActivityTracker(
+        historyFile = File(context.filesDir, "server-transfer-history.json")
+    )
     private val publishScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var publishJob: Job? = null
 
@@ -103,6 +110,19 @@ class FtpServerRepository @Inject constructor(
             val listenerFactory = ListenerFactory().apply {
                 port = config.port
                 idleTimeout = 300
+                if (config.ftpsEnabled) {
+                    val ssl = SslConfigurationFactory().apply {
+                        keystoreFile = FtpsIdentityStore.ensure(context)
+                        keystorePassword = FtpsIdentityStore.password()
+                        keyPassword = FtpsIdentityStore.password()
+                        keystoreType = "PKCS12"
+                        keystoreAlgorithm = javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+                        keyAlias = "mobileftp-server"
+                        setSslProtocol("TLSv1.2")
+                    }
+                    sslConfiguration = ssl.createSslConfiguration()
+                    setImplicitSsl(false) // Explicit FTPS (AUTH TLS); plain FTP remains available.
+                }
                 // Previously the PASV range from the config screen was never applied.
                 if (config.pasvPortStart in 1024..65535 && config.pasvPortEnd >= config.pasvPortStart) {
                     dataConnectionConfiguration = DataConnectionConfigurationFactory().apply {
@@ -116,10 +136,10 @@ class FtpServerRepository @Inject constructor(
                 passwordEncryptor = SaltedPasswordEncryptor()
             }
             val userManager = userMgrFactory.createUserManager()
-            val authorities: List<Authority> = listOf(
-                WritePermission(),
-                ConcurrentLoginPermission(config.maxConnections, config.maxConnectionsPerIp)
-            )
+            val authorities: List<Authority> = buildList {
+                if (!config.readOnly) add(WritePermission())
+                add(ConcurrentLoginPermission(config.maxConnections, config.maxConnectionsPerIp))
+            }
             val user = BaseUser().apply {
                 name = config.username
                 password = config.password
@@ -134,7 +154,7 @@ class FtpServerRepository @Inject constructor(
                     name = "anonymous"
                     password = ""
                     homeDirectory = rootDir.absolutePath
-                    this.authorities = listOf(WritePermission(), ConcurrentLoginPermission(config.maxConnections, config.maxConnectionsPerIp))
+                    this.authorities = authorities
                 }
                 try { userManager.save(anon) } catch (e: FtpException) { _lastError.value = e.message }
             }
@@ -169,6 +189,8 @@ class FtpServerRepository @Inject constructor(
                 "Port ${config.port} is already in use. Choose another port."
             chain.any { it is SecurityException || it.message?.contains("EACCES") == true } ->
                 "Permission denied for port ${config.port}. Use a port between 1024 and 65535."
+            chain.any { it.message?.contains("DefaultSsl.configure", ignoreCase = true) == true } ->
+                "Échec de configuration TLS : ${chain.drop(1).firstNotNullOfOrNull { it.message } ?: "erreur de certificat"}"
             else -> t.message ?: t.javaClass.simpleName
         }
     }
@@ -211,6 +233,7 @@ class FtpServerRepository @Inject constructor(
         _connectedClients.value = snap.clients
         _transfers.value = snap.transfers
         _bytesTransferred.value = snap.totalBytes
+        _lastListing.value = snap.lastListing
     }
 
     private fun resolveRoot(config: ServerConfig): File {
@@ -222,9 +245,13 @@ class FtpServerRepository @Inject constructor(
             }
             Log.w(TAG, "Configured FTP root not usable, falling back: ${f.absolutePath}")
         }
-        val fallback = StorageUtils.bestDefaultRoot(context)
-        Log.i(TAG, "FTP root (default): ${fallback.absolutePath}")
-        return fallback
+        val root = if (StorageUtils.hasAllFilesAccess()) {
+            StorageUtils.sharedStorageRoot()
+        } else {
+            StorageUtils.appPrivateRoot(context)
+        }
+        Log.i(TAG, "FTP root (default): ${root.absolutePath}; readOnly=${config.readOnly}")
+        return root
     }
 
     companion object {

@@ -13,8 +13,8 @@ android {
         applicationId = "com.mobileftp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 15
+        versionName = "1.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -99,6 +99,7 @@ android {
                 "/META-INF/NOTICE",
                 "/META-INF/NOTICE.txt",
                 "/META-INF/INDEX.LIST",
+                "/META-INF/versions/**",
                 "/META-INF/io.netty.versions.properties"
             )
         }
@@ -109,6 +110,7 @@ dependencies {
     // FTP core
     implementation("org.apache.ftpserver:ftpserver-core:1.2.0")
     implementation("commons-net:commons-net:3.10.0")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
 
     // Compression
     implementation("org.lz4:lz4-java:1.8.0")
@@ -151,6 +153,7 @@ dependencies {
 
     // QR Code (writer only — no camera scanner needed)
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
@@ -160,6 +163,8 @@ dependencies {
     implementation("org.slf4j:slf4j-simple:1.7.36")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 kapt {

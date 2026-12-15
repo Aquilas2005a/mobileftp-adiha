@@ -1,5 +1,11 @@
 package com.mobileftp.ui.transfers
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
+import android.webkit.MimeTypeMap
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,15 +47,11 @@ import com.mobileftp.util.HumanReadableUtils
 fun TransferQueueScreen(
     viewModel: TransferQueueViewModel = hiltViewModel()
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val state by viewModel.state.collectAsState()
     val colors = LocalRaycastColors.current
 
     val totalActive = state.active.size
-    val totalSpeed = remember(state.active) {
-        // Naive estimate: sum chunk speed across active jobs (best signal we have here)
-        state.active.sumOf { _ -> 0L }
-    }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -64,8 +66,8 @@ fun TransferQueueScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("Transfers", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
-                    Text("Active queue", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
+                    Text("Transferts", style = RaycastType.DisplayLarge.copy(color = colors.TextPrimary))
+                    Text("File des transferts", style = RaycastType.LabelMono.copy(color = colors.TextSecondary))
                 }
                 Box(
                     modifier = Modifier
@@ -74,7 +76,7 @@ fun TransferQueueScreen(
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        "$totalActive active · ${HumanReadableUtils.bytesPerSecond(totalSpeed)}",
+                        "$totalActive en cours · ${HumanReadableUtils.bytesPerSecond(state.totalSpeedBps)}",
                         style = RaycastType.LabelMono.copy(color = colors.AccentBlue)
                     )
                 }
@@ -86,16 +88,20 @@ fun TransferQueueScreen(
         }
 
         if (state.active.isNotEmpty()) {
-            item { SectionHeader("ACTIVE", state.active.size) }
+            item { SectionHeader("EN COURS", state.active.size) }
             items(state.active, key = { it.id }) { job ->
                 TransferRow(job = job, viewModel = viewModel, isActive = true)
             }
         }
 
         if (state.pending.isNotEmpty()) {
-            item { SectionHeader("PENDING", state.pending.size) }
+            item { SectionHeader("EN ATTENTE", state.pending.size) }
             items(state.pending, key = { it.id }) { job ->
-                TransferRow(job = job, viewModel = viewModel, isActive = false)
+                TransferRow(
+                    job = job,
+                    viewModel = viewModel,
+                    isActive = false
+                )
             }
         }
 
@@ -106,16 +112,41 @@ fun TransferQueueScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SectionHeader("COMPLETED", state.completed.size)
+                    Text(
+                        "HISTORIQUE DES TRANSFERTS · ${state.completed.size}",
+                        modifier = Modifier.weight(1f),
+                        style = RaycastType.LabelMono.copy(color = colors.TextSecondary)
+                    )
                     RaycastButton(
-                        text = "Clear",
+                        text = "Effacer l’historique",
                         onClick = { viewModel.clearFinished() },
                         style = RaycastButtonStyle.Secondary
                     )
                 }
             }
-            items(state.completed, key = { it.id }) { job ->
-                TransferRow(job = job, viewModel = viewModel, isActive = false)
+            val availableDownloads = state.completed.filter {
+                it.state == com.mobileftp.domain.model.TransferState.COMPLETED &&
+                    it.direction == com.mobileftp.domain.model.TransferDirection.DOWNLOAD &&
+                    File(it.localPath).isFile
+            }
+            val otherFinished = state.completed - availableDownloads.toSet()
+            if (availableDownloads.isNotEmpty()) {
+                item { SectionHeader("FICHIERS DISPONIBLES SUR LE TÉLÉPHONE", availableDownloads.size) }
+                items(availableDownloads, key = { "download-${it.id}" }) { job ->
+                    TransferRow(
+                        job = job,
+                        viewModel = viewModel,
+                        isActive = false,
+                        onOpen = { openDownloadedFile(context, job) },
+                        onReveal = { showDownloadedFolder(context, File(job.localPath)) }
+                    )
+                }
+            }
+            if (otherFinished.isNotEmpty()) {
+                item { SectionHeader("AUTRES TRANSFERTS TERMINÉS", otherFinished.size) }
+                items(otherFinished, key = { "finished-${it.id}" }) { job ->
+                    TransferRow(job = job, viewModel = viewModel, isActive = false)
+                }
             }
         }
     }
@@ -138,7 +169,9 @@ private fun SectionHeader(label: String, count: Int) {
 private fun TransferRow(
     job: TransferJob,
     viewModel: TransferQueueViewModel,
-    isActive: Boolean
+    isActive: Boolean,
+    onOpen: (() -> Unit)? = null,
+    onReveal: (() -> Unit)? = null
 ) {
     val chunks by viewModel.observeChunks(job.id).collectAsState(initial = emptyList())
     val chunkProgress = chunks.map {
@@ -166,27 +199,106 @@ private fun TransferRow(
             modifier = Modifier.fillMaxWidth().padding(top = RaycastSpacing.xs),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (isActive) {
+            if (onOpen != null && job.direction == com.mobileftp.domain.model.TransferDirection.DOWNLOAD &&
+                job.state == com.mobileftp.domain.model.TransferState.COMPLETED) {
                 RaycastButton(
-                    text = "Cancel",
-                    onClick = { viewModel.cancel(job.id) },
-                    style = RaycastButtonStyle.Destructive
-                )
-            } else if (job.state == com.mobileftp.domain.model.TransferState.FAILED ||
-                job.state == com.mobileftp.domain.model.TransferState.PAUSED) {
-                RaycastButton(
-                    text = "Retry",
-                    onClick = { viewModel.retry(job.id) },
+                    text = "Ouvrir",
+                    onClick = onOpen,
                     style = RaycastButtonStyle.Primary
                 )
             }
-            RaycastButton(
-                text = "Remove",
-                onClick = { viewModel.delete(job.id) },
-                style = RaycastButtonStyle.Secondary
-            )
+            if (onReveal != null && job.direction == com.mobileftp.domain.model.TransferDirection.DOWNLOAD &&
+                job.state == com.mobileftp.domain.model.TransferState.COMPLETED) {
+                RaycastButton(
+                    text = "Afficher le dossier",
+                    onClick = onReveal,
+                    style = RaycastButtonStyle.Secondary
+                )
+            }
+            if (isActive) {
+                RaycastButton(
+                    text = "Annuler",
+                    onClick = { viewModel.cancel(job.id) },
+                    style = RaycastButtonStyle.Destructive
+                )
+            } else {
+                if (job.state == com.mobileftp.domain.model.TransferState.FAILED ||
+                    job.state == com.mobileftp.domain.model.TransferState.PAUSED) {
+                    RaycastButton(
+                        text = "Réessayer",
+                        onClick = { viewModel.retry(job.id) },
+                        style = RaycastButtonStyle.Primary
+                    )
+                }
+                RaycastButton(
+                    text = "Retirer",
+                    onClick = { viewModel.delete(job.id) },
+                    style = RaycastButtonStyle.Secondary
+                )
+            }
         }
     }
+}
+
+private fun openDownloadedFile(context: android.content.Context, job: TransferJob) {
+    val file = File(job.localPath)
+    if (!file.isFile) {
+        android.widget.Toast.makeText(context, "Le fichier téléchargé est introuvable.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        val mime = context.contentResolver.getType(uri)
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+            ?: "*/*"
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure { error ->
+        val message = if (error is ActivityNotFoundException)
+            "Aucune application ne peut ouvrir ce type de fichier."
+        else "Impossible d’ouvrir le fichier : ${error.localizedMessage ?: "erreur inconnue"}"
+        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun showDownloadedFolder(context: android.content.Context, file: File) {
+    val directory = file.parentFile
+    if (directory == null || !directory.isDirectory) {
+        android.widget.Toast.makeText(context, "Le dossier du téléchargement est introuvable.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val documentUri = runCatching {
+        val relative = directory.relativeTo(android.os.Environment.getExternalStorageDirectory()).invariantSeparatorsPath
+        DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:$relative"
+        )
+    }.getOrNull()
+    if (documentUri != null) {
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (viewIntent.resolveActivity(context.packageManager) != null) {
+            runCatching { context.startActivity(viewIntent) }
+                .onSuccess { return }
+        }
+    }
+    // Use Android's document picker as a reliable fallback, opened at Download/MobileFTP.
+    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        if (documentUri != null) putExtra(DocumentsContract.EXTRA_INITIAL_URI, documentUri)
+    }
+    runCatching { context.startActivity(picker) }
+        .onFailure {
+            android.widget.Toast.makeText(context, "Dossier des fichiers : ${directory.absolutePath}", android.widget.Toast.LENGTH_LONG).show()
+        }
 }
 
 @Composable
@@ -205,9 +317,9 @@ private fun EmptyState() {
             tint = colors.AccentStart,
             modifier = Modifier.size(32.dp)
         )
-        Text("No transfers yet", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
+        Text("Aucun transfert pour le moment", style = RaycastType.BodyMedium.copy(color = colors.TextSecondary))
         Text(
-            "Start one by browsing files in the Client tab",
+            "Parcourez les fichiers dans l’onglet Appareils pour démarrer un transfert",
             style = RaycastType.MetaMono.copy(color = colors.TextTertiary)
         )
     }
