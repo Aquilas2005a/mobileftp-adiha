@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.4'
+APP = 'MobileFTP — Compagnon v1.8.5'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -250,7 +250,13 @@ class CancellableFTP_TLS(ftplib.FTP_TLS):
     """FTP_TLS that exposes its active data socket so Stop can interrupt I/O."""
 
     def ntransfercmd(self, cmd, rest=None):
-        connection, size = super().ntransfercmd(cmd, rest)
+        # FTP_TLS wraps the data socket inside its own ntransfercmd(). Keep the
+        # raw socket reference first so cancellation can also interrupt a slow
+        # TLS handshake before that method returns.
+        connection, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        self.mobileftp_raw_data_socket = connection
+        if self._prot_p:
+            connection = self.context.wrap_socket(connection, server_hostname=self.host)
         self.mobileftp_data_socket = connection
         return connection, size
 
@@ -477,7 +483,11 @@ class SyncEngine:
             ftp = self.active_ftp
         if ftp is None:
             return
-        for sock in (getattr(ftp, 'mobileftp_data_socket', None), getattr(ftp, 'sock', None)):
+        for sock in (
+            getattr(ftp, 'mobileftp_data_socket', None),
+            getattr(ftp, 'mobileftp_raw_data_socket', None),
+            getattr(ftp, 'sock', None),
+        ):
             if sock is None:
                 continue
             try:
@@ -1245,7 +1255,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.4', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.5', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1334,6 +1344,8 @@ class App(tk.Tk):
         sync_actions.pack(fill='x', pady=(0, 4))
         self.sync_button = ttk.Button(sync_actions, text='Synchroniser la sélection', command=self.start_sync)
         self.sync_button.pack(side='left')
+        self.new_selection_button = ttk.Button(sync_actions, text='Nouvelle sélection', command=self.clear_sync_selection, state='disabled')
+        self.new_selection_button.pack(side='left', padx=(8, 0))
         self.stop_button = ttk.Button(sync_actions, text='Arrêter la synchronisation', command=self.stop_sync, state='disabled')
         self.stop_button.pack(side='left', padx=8)
         self.resume_button = ttk.Button(sync_actions, text='Reprendre la synchronisation', command=self.start_sync, state='disabled')
@@ -1895,6 +1907,7 @@ class App(tk.Tk):
         self.sync_cancel = threading.Event()
         self.sync_running = True
         self.sync_button.configure(state='disabled')
+        self.new_selection_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
         self.resume_button.configure(state='disabled')
         self.sync_progress_status.set('Synchronisation en cours…')
@@ -1918,7 +1931,17 @@ class App(tk.Tk):
         self.log('Arrêt demandé ; le transfert s’interrompt au prochain point de contrôle.')
         engine = self.sync_engine
         if engine is not None:
-            engine.abort()
+            threading.Thread(target=engine.abort, name='MobileFTP-stop-sync', daemon=True).start()
+
+    def clear_sync_selection(self):
+        if self.sync_running:
+            return
+        self.selected_files = set()
+        self.update_selection_marks()
+        if self.file_tree:
+            self.file_tree.selection_remove(self.file_tree.selection())
+        self.resume_button.configure(state='disabled')
+        self.sync_progress_status.set('Sélection effacée. Choisis des fichiers puis lance la synchronisation.')
 
     def run_pair(self, key, args, action):
         try:
@@ -1984,6 +2007,7 @@ class App(tk.Tk):
             self.sync_progress.stop()
             self.sync_progress.configure(mode='determinate', maximum=100)
             self.sync_button.configure(state='normal')
+            self.new_selection_button.configure(state='disabled')
             self.stop_button.configure(state='disabled')
             self.resume_button.configure(state='disabled')
         except tk.TclError:
@@ -2001,11 +2025,13 @@ class App(tk.Tk):
                 self.sync_progress_status.set('Synchronisation terminée ; actualisation de la liste impossible.')
                 self.log(f'Synchronisation terminée, mais la liste des copies n’a pas pu être actualisée : {exc}')
         elif result.get('cancelled'):
+            self.new_selection_button.configure(state='normal')
             self.resume_button.configure(state='normal')
-            self.sync_progress_status.set('Synchronisation arrêtée — tu peux la reprendre ou en lancer une autre.')
+            self.sync_progress_status.set('Synchronisation arrêtée — reprends-la ou efface la sélection pour en choisir d’autres.')
         else:
             detail = result.get('error')
             self.sync_progress_status.set(f'Échec : {detail}' if detail else 'Échec : consulte le journal.')
+            self.new_selection_button.configure(state='normal')
             self.resume_button.configure(state='normal')
 
     def log(self, message):

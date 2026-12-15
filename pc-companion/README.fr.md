@@ -1,4 +1,4 @@
-# MobileFTP — compagnon v1.8.4
+# MobileFTP — compagnon v1.8.5
 
 Le bouton **Lister les fichiers** affiche désormais un état de progression, le nombre de fichiers trouvés et les erreurs d’appairage/listage dans la fenêtre du compagnon.
 
@@ -31,7 +31,7 @@ Pour PC↔PC, enregistre le QR distant comme image sur l’autre PC et clique **
 
 Le compagnon limite l’inventaire de synchronisation aux chemins sélectionnés et signale l’avancement dans le journal. Après une première synchronisation, il ne retélécharge pas un fichier distant si sa taille et sa date de modification sont inchangées.
 
-À la fin d’une synchronisation, la barre atteint 100 % en cas de succès et les commandes sont libérées. Si l’utilisateur arrête le transfert ou s’il échoue, un bouton **Reprendre la synchronisation** relance la réconciliation des mêmes éléments sélectionnés. L’arrêt ferme les sockets FTP de contrôle et de données pour éviter qu’un transfert bloqué garde l’interface occupée.
+À la fin d’une synchronisation, la barre atteint 100 % en cas de succès et les commandes sont libérées. Après un arrêt ou un échec, **Nouvelle sélection** efface l’ancienne sélection, **Synchroniser la sélection** lance une nouvelle sélection et **Reprendre la synchronisation** relance les mêmes éléments. L’arrêt ferme les sockets FTP de contrôle et de données sans bloquer l’interface.
 
 Le serveur PC utilise FTPS explicite et les ports passifs 52100–52200. Si le port demandé est occupé, il essaie les 20 suivants et met à jour le port affiché. Le certificat et sa clé locale sont conservés dans `%APPDATA%/MobileFTP`. Le bouton d’arrêt ferme le serveur.
 

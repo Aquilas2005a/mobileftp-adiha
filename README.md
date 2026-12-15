@@ -8,7 +8,7 @@ MobileFTP associe une application Android et un compagnon pour parcourir et tran
 ## État publié
 
 - Android : version 1.4.2, APK debug compilé.
-- Compagnon : version Windows 1.8.4, EXE compilé ; code source Python également fourni.
+- Compagnon : version Windows 1.8.5, EXE compilé ; code source Python également fourni.
 - Le compagnon présente les fichiers du téléphone dans un onglet dédié et y redirige après le listage.
 - La compilation a réussi. Les connexions et transferts de cette version doivent encore être validés sur des appareils Android réels.
 
