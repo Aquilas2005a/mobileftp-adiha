@@ -610,143 +610,140 @@ class SyncEngine:
             ftp.close()
             raise
         transfer_paths = sorted(set(local_by_remote) | set(remote))
-        for index, rel in enumerate(transfer_paths, start=1):
-            self.check_cancelled()
-            self.progress_context = (index, len(transfer_paths), rel, 'Vérification')
-            local_path = local_by_remote.get(rel)
-            remote_info = remote.get(rel)
-            remote_temp = temp_dir / 'remote'
-            remote_hash = None
-            info_meta = {'size': remote_info[0], 'modify': remote_info[1]} if remote_info else None
-            metadata_unchanged = bool(remote_info and baseline.get(rel) and baseline_meta.get(rel) == info_meta)
-            if remote_info:
-                next_remote_meta[rel] = info_meta
-            if remote_info:
-                if metadata_unchanged and local_path is not None:
-                    remote_hash = baseline[rel]
-                    self.log(f'Fichier distant inchangé, vérification ignorée : {rel}')
-                else:
-                    self.log(f'Réception pour vérification : {rel} ({remote_info[0]} octets).')
-                    remote_temp.parent.mkdir(parents=True, exist_ok=True)
-                    received = remote_temp.stat().st_size if remote_temp.exists() else 0
-                    for attempt in range(3):
-                        self.check_cancelled()
-                        try:
-                            mode = 'ab' if received else 'wb'
-                            with remote_temp.open(mode) as output:
-                                def receive(block):
-                                    nonlocal received
-                                    self.check_cancelled()
-                                    output.write(block)
-                                    received += len(block)
-                                    self.report_progress(received, remote_info[0], 'Réception', rel)
-
-                                ftp.retrbinary(
-                                    f'RETR {safe_remote_path(rel)}', receive,
-                                    rest=str(received) if received else None
-                                )
-                            break
-                        except ftplib.error_perm as exc:
-                            # Some servers reject REST. Fall back to a fresh full receive once.
-                            if received and 'REST' in str(exc).upper() and attempt < 2:
-                                remote_temp.unlink(missing_ok=True)
-                                received = 0
-                                ftp = self.connect(host, port, username, password, fingerprint)
-                                self.log(f'Le serveur ne reprend pas ce fichier ; nouvelle réception complète : {rel}')
-                                continue
-                            raise
-                        except (OSError, EOFError, ssl.SSLError, ftplib.error_temp) as exc:
-                            if attempt >= 2:
-                                raise
-                            self.log(f'Connexion interrompue pendant {rel} ; reprise {attempt + 1}/2…')
-                            if ftp.sock is None or not self._control_alive(ftp):
-                                try:
-                                    ftp.close()
-                                except Exception:
-                                    pass
-                                ftp = self.connect(host, port, username, password, fingerprint)
-                    self.report_progress(remote_info[0], remote_info[0], 'Réception', rel)
-                    remote_hash = sha256_file(remote_temp)
-                    record_transfer_history('Android → PC', rel, remote_info[0], sha256=remote_hash)
-            if local_path is None:
+        try:
+            for index, rel in enumerate(transfer_paths, start=1):
+                self.check_cancelled()
+                self.progress_context = (index, len(transfer_paths), rel, 'Vérification')
+                local_path = local_by_remote.get(rel)
+                remote_info = remote.get(rel)
+                remote_temp = temp_dir / 'remote'
+                remote_hash = None
+                info_meta = {'size': remote_info[0], 'modify': remote_info[1]} if remote_info else None
+                metadata_unchanged = bool(remote_info and baseline.get(rel) and baseline_meta.get(rel) == info_meta)
                 if remote_info:
+                    next_remote_meta[rel] = info_meta
+                if remote_info:
+                    if metadata_unchanged and local_path is not None:
+                        remote_hash = baseline[rel]
+                        self.log(f'Fichier distant inchangé, vérification ignorée : {rel}')
+                    else:
+                        self.log(f'Réception pour vérification : {rel} ({remote_info[0]} octets).')
+                        remote_temp.parent.mkdir(parents=True, exist_ok=True)
+                        received = remote_temp.stat().st_size if remote_temp.exists() else 0
+                        for attempt in range(3):
+                            self.check_cancelled()
+                            try:
+                                mode = 'ab' if received else 'wb'
+                                with remote_temp.open(mode) as output:
+                                    def receive(block):
+                                        nonlocal received
+                                        self.check_cancelled()
+                                        output.write(block)
+                                        received += len(block)
+                                        self.report_progress(received, remote_info[0], 'Réception', rel)
+
+                                    ftp.retrbinary(
+                                        f'RETR {safe_remote_path(rel)}', receive,
+                                        rest=str(received) if received else None
+                                    )
+                                break
+                            except ftplib.error_perm as exc:
+                                # Some servers reject REST. Fall back to a fresh full receive once.
+                                if received and 'REST' in str(exc).upper() and attempt < 2:
+                                    remote_temp.unlink(missing_ok=True)
+                                    received = 0
+                                    ftp = self.connect(host, port, username, password, fingerprint)
+                                    self.log(f'Le serveur ne reprend pas ce fichier ; nouvelle réception complète : {rel}')
+                                    continue
+                                raise
+                            except (OSError, EOFError, ssl.SSLError, ftplib.error_temp) as exc:
+                                if attempt >= 2:
+                                    raise
+                                self.log(f'Connexion interrompue pendant {rel} ; reprise {attempt + 1}/2…')
+                                if ftp.sock is None or not self._control_alive(ftp):
+                                    try:
+                                        ftp.close()
+                                    except Exception:
+                                        pass
+                                    ftp = self.connect(host, port, username, password, fingerprint)
+                        self.report_progress(remote_info[0], remote_info[0], 'Réception', rel)
+                        remote_hash = sha256_file(remote_temp)
+                        record_transfer_history('Android → PC', rel, remote_info[0], sha256=remote_hash)
+                if local_path is None:
+                    if remote_info:
+                        self.install_remote(rel, remote_temp, remote_info[1], workspace)
+                        local_rel = local_relative_for_remote(rel)
+                        if local_rel != rel:
+                            next_local_to_remote[local_rel] = rel
+                        next_state[rel] = remote_hash
+                        self.log(f'Téléchargé : {rel}')
+                        continue
+                if local_path is not None and remote_info is None:
+                    local_hash = sha256_file(local_path)
+                    if not read_only:
+                        self.upload(ftp, local_path, rel)
+                        local_rel = local_path.relative_to(workspace).as_posix()
+                        if local_rel != rel:
+                            next_local_to_remote[local_rel] = rel
+                        next_state[rel] = local_hash
+                        self.log(f'Envoyé : {rel}')
+                    else:
+                        next_state[rel] = baseline.get(rel, local_hash)
+                    continue
+                if local_path is not None:
+                    if remote_hash is None:
+                        continue
+                local_hash = sha256_file(local_path)
+                old_hash = baseline.get(rel)
+                if local_hash == remote_hash:
+                    next_state[rel] = remote_hash
+                    continue
+                if read_only:
+                    if old_hash and local_hash == old_hash:
+                        self.install_remote(rel, remote_temp, remote_info[1], workspace)
+                        self.log(f'Mise à jour reçue : {rel}')
+                        next_state[rel] = remote_hash
+                    else:
+                        next_state[rel] = old_hash or local_hash
+                    continue
+                local_changed = old_hash is None or local_hash != old_hash
+                remote_changed = old_hash is None or remote_hash != old_hash
+                if local_changed and remote_changed:
+                    conflict = self.conflict_name(rel)
+                    conflict_local_rel = local_relative_for_remote(conflict)
+                    conflict_local = workspace / PurePosixPath(conflict_local_rel)
+                    conflict_local.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(local_path, conflict_local)
+                    self.upload(ftp, conflict_local, f'MobileFTP-conflits/{PurePosixPath(conflict).name}')
+                    next_local_to_remote[conflict_local_rel] = f'MobileFTP-conflits/{PurePosixPath(conflict).name}'
                     self.install_remote(rel, remote_temp, remote_info[1], workspace)
                     local_rel = local_relative_for_remote(rel)
                     if local_rel != rel:
                         next_local_to_remote[local_rel] = rel
                     next_state[rel] = remote_hash
-                    self.log(f'Téléchargé : {rel}')
+                    next_state[conflict] = local_hash
+                    self.log(f'Conflit conservé des deux côtés : {rel} → {conflict}')
                     continue
-            if local_path is not None and remote_info is None:
-                local_hash = sha256_file(local_path)
-                if not read_only:
+                if local_changed:
                     self.upload(ftp, local_path, rel)
                     local_rel = local_path.relative_to(workspace).as_posix()
                     if local_rel != rel:
                         next_local_to_remote[local_rel] = rel
                     next_state[rel] = local_hash
-                    self.log(f'Envoyé : {rel}')
-                else:
-                    next_state[rel] = baseline.get(rel, local_hash)
-                continue
-            if local_path is not None:
-                if remote_hash is None:
+                    self.log(f'Modification envoyée : {rel}')
                     continue
-            local_hash = sha256_file(local_path)
-            old_hash = baseline.get(rel)
-            if local_hash == remote_hash:
-                next_state[rel] = remote_hash
-                continue
-            if read_only:
-                if old_hash and local_hash == old_hash:
+                if remote_changed:
                     self.install_remote(rel, remote_temp, remote_info[1], workspace)
-                    self.log(f'Mise à jour reçue : {rel}')
+                    local_rel = local_relative_for_remote(rel)
+                    if local_rel != rel:
+                        next_local_to_remote[local_rel] = rel
                     next_state[rel] = remote_hash
-                else:
-                    next_state[rel] = old_hash or local_hash
+                    self.log(f'Modification reçue : {rel}')
+                    continue
+                next_state[rel] = old_hash
                 continue
-            local_changed = old_hash is None or local_hash != old_hash
-            remote_changed = old_hash is None or remote_hash != old_hash
-            if local_changed and remote_changed:
-                conflict = self.conflict_name(rel)
-                conflict_local_rel = local_relative_for_remote(conflict)
-                conflict_local = workspace / PurePosixPath(conflict_local_rel)
-                conflict_local.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(local_path, conflict_local)
-                self.upload(ftp, conflict_local, f'MobileFTP-conflits/{PurePosixPath(conflict).name}')
-                next_local_to_remote[conflict_local_rel] = f'MobileFTP-conflits/{PurePosixPath(conflict).name}'
-                self.install_remote(rel, remote_temp, remote_info[1], workspace)
-                local_rel = local_relative_for_remote(rel)
-                if local_rel != rel:
-                    next_local_to_remote[local_rel] = rel
-                next_state[rel] = remote_hash
-                next_state[conflict] = local_hash
-                self.log(f'Conflit conservé des deux côtés : {rel} → {conflict}')
-                continue
-            if local_changed:
-                self.upload(ftp, local_path, rel)
-                local_rel = local_path.relative_to(workspace).as_posix()
-                if local_rel != rel:
-                    next_local_to_remote[local_rel] = rel
-                next_state[rel] = local_hash
-                self.log(f'Modification envoyée : {rel}')
-                continue
-            if remote_changed:
-                self.install_remote(rel, remote_temp, remote_info[1], workspace)
-                local_rel = local_relative_for_remote(rel)
-                if local_rel != rel:
-                    next_local_to_remote[local_rel] = rel
-                next_state[rel] = remote_hash
-                self.log(f'Modification reçue : {rel}')
-                continue
-            next_state[rel] = old_hash
-            continue
-        try:
             STATE_FILE.write_text(json.dumps({'hashes': next_state, 'local_to_remote': next_local_to_remote, 'remote_meta': next_remote_meta}, ensure_ascii=False, indent=2), 'utf-8')
         finally:
-            # QUIT waits for a reply from the phone and can block the completion
-            # event on flaky Wi-Fi. All transfers are complete here; close the
-            # control socket directly so the UI can always receive its final state.
             try:
                 ftp.close()
             finally:
