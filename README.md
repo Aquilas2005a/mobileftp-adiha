@@ -1,6 +1,6 @@
 # MobileFTP — partage local de fichiers
 
-**Développé par ADIHA Aquilas Angelo**  
+**Développé par ADIHA Aquilas Angelo**<br>
 Interface et documentation en français.
 
 MobileFTP associe une application Android et un compagnon pour parcourir et transférer des fichiers sur un réseau Wi-Fi ou un point d’accès local. Le compagnon Windows est fourni en EXE ; sa version Python est incluse dans `pc-companion`.
