@@ -7,6 +7,7 @@ Serveur et client FTP pour Android, adapté pour le projet d’ADIHA Aquilas Ang
 ## Dossier de présentation
 
 - [Rapport technique du projet](output/pdf/rapport-technique-mobileftp.pdf)
+- [Cahier des charges du projet](output/pdf/cahier-des-charges-mobileftp.pdf)
 - [Guide de présentation sur Google Meet](output/pdf/guide-presentation-google-meet.pdf)
 - [Diaporama PowerPoint](output/pptx/presentation-mobileftp-projet.pptx)
 
