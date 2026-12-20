@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.5'
+APP = 'MobileFTP — Compagnon v1.8.7'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -282,10 +282,10 @@ def parse_paired_phone(payload_text: 'str') -> 'dict[str, object]':
     username = str(payload.get('username', '')).strip()
     password = str(payload.get('password', ''))
     fingerprint = str(payload.get('fingerprint', '')).replace(':', '').replace(' ', '').upper()
-    if address.is_private:
-        if 1 <= port <= 65535:
-            if not username or not password:
-                raise ValueError('Paramètres de retour Android incomplets ou non locaux.')
+    if not address.is_private or not 1 <= port <= 65535:
+        raise ValueError('L’adresse Android doit être locale et le port doit être valide.')
+    if not username or not password:
+        raise ValueError('Paramètres de retour Android incomplets ou non locaux.')
     if not re.fullmatch('[0-9A-F]{64}', fingerprint):
         raise ValueError('Empreinte FTPS Android invalide.')
     return {'version': 1, 'host': host, 'port': port, 'username': username, 'password': password, 'fingerprint': fingerprint, 'read_only': bool(payload.get('read_only', True))}
@@ -490,14 +490,19 @@ class SyncEngine:
         ):
             if sock is None:
                 continue
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+            sockets = [sock]
+            raw_socket = getattr(sock, '_sock', None)
+            if raw_socket is not None and raw_socket is not sock:
+                sockets.append(raw_socket)
+            for active_socket in sockets:
+                try:
+                    active_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    active_socket.close()
+                except OSError:
+                    pass
 
     def report_progress(self, transferred, total, direction=None, path=None):
         index, count, current_path, current_direction = self.progress_context
@@ -512,6 +517,29 @@ class SyncEngine:
     def check_cancelled(self):
         if self.cancelled.is_set():
             raise SyncStopped('Synchronisation arrêtée à la demande de l’utilisateur.')
+
+    def hash_file(self, path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            while block := stream.read(1048576):
+                self.check_cancelled()
+                digest.update(block)
+        return digest.hexdigest()
+
+    def copy_file(self, source: Path, target: Path):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + '.mobileftp-part')
+        try:
+            with source.open('rb') as reader, temporary.open('wb') as writer:
+                while block := reader.read(1048576):
+                    self.check_cancelled()
+                    writer.write(block)
+            shutil.copystat(source, temporary)
+            self.check_cancelled()
+            os.replace(temporary, target)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def connect_for_sync(self, host, port, username, password, fingerprint):
         self.check_cancelled()
@@ -616,19 +644,19 @@ class SyncEngine:
                 staged = workspace / PurePosixPath(rel)
                 staged.parent.mkdir(parents=True, exist_ok=True)
                 if not staged.exists():
-                    shutil.copy2(source_path, staged)
+                    self.copy_file(source_path, staged)
                     os.utime(staged, None)
                     self.log(f'Copie de travail créée depuis le dossier PC : {rel}')
                     continue
-                if sha256_file(source_path) == sha256_file(staged):
+                if self.hash_file(source_path) == self.hash_file(staged):
                     continue
                 path = PurePosixPath(rel)
-                source_hash = sha256_file(source_path)
+                source_hash = self.hash_file(source_path)
                 conflict_rel = (PurePosixPath('MobileFTP-imports') / f'{path.stem}-copie-source-{source_hash[:12]}{path.suffix}').as_posix()
                 conflict_path = workspace / PurePosixPath(conflict_rel)
                 conflict_path.parent.mkdir(parents=True, exist_ok=True)
                 if not conflict_path.exists():
-                    shutil.copy2(source_path, conflict_path)
+                    self.copy_file(source_path, conflict_path)
                     os.utime(conflict_path, None)
                 imported_conflicts.add(conflict_rel)
                 self.log(f'La source PC diffère de sa copie ; version séparée conservée : {conflict_rel}')
@@ -657,6 +685,7 @@ class SyncEngine:
             temp_dir = Path(temp_manager.name)
             local_by_remote = {}
             for path in (p for p in workspace.rglob('*') if p.is_file() if p != marker):
+                self.check_cancelled()
                 local_rel = path.relative_to(workspace).as_posix()
                 remote_rel = local_to_remote.get(local_rel, local_rel)
                 remote_rel = safe_remote_path(remote_rel)
@@ -711,6 +740,7 @@ class SyncEngine:
                                     )
                                 break
                             except ftplib.error_perm as exc:
+                                self.check_cancelled()
                                 # Some servers reject REST. Fall back to a fresh full receive once.
                                 if received and 'REST' in str(exc).upper() and attempt < 2:
                                     remote_temp.unlink(missing_ok=True)
@@ -720,6 +750,7 @@ class SyncEngine:
                                     continue
                                 raise
                             except (OSError, EOFError, ssl.SSLError, ftplib.error_temp) as exc:
+                                self.check_cancelled()
                                 if attempt >= 2:
                                     raise
                                 self.log(f'Connexion interrompue pendant {rel} ; reprise {attempt + 1}/2…')
@@ -730,7 +761,7 @@ class SyncEngine:
                                         pass
                                     ftp = self.connect_for_sync(host, port, username, password, fingerprint)
                         self.report_progress(remote_info[0], remote_info[0], 'Réception', rel)
-                        remote_hash = sha256_file(remote_temp)
+                        remote_hash = self.hash_file(remote_temp)
                         record_transfer_history('Android → PC', rel, remote_info[0], sha256=remote_hash)
                 if local_path is None:
                     if remote_info:
@@ -742,7 +773,7 @@ class SyncEngine:
                         self.log(f'Téléchargé : {rel}')
                         continue
                 if local_path is not None and remote_info is None:
-                    local_hash = sha256_file(local_path)
+                    local_hash = self.hash_file(local_path)
                     if not read_only:
                         self.upload(ftp, local_path, rel)
                         local_rel = local_path.relative_to(workspace).as_posix()
@@ -756,7 +787,7 @@ class SyncEngine:
                 if local_path is not None:
                     if remote_hash is None:
                         continue
-                local_hash = sha256_file(local_path)
+                local_hash = self.hash_file(local_path)
                 old_hash = baseline.get(rel)
                 if local_hash == remote_hash:
                     next_state[rel] = remote_hash
@@ -776,7 +807,7 @@ class SyncEngine:
                     conflict_local_rel = local_relative_for_remote(conflict)
                     conflict_local = workspace / PurePosixPath(conflict_local_rel)
                     conflict_local.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(local_path, conflict_local)
+                    self.copy_file(local_path, conflict_local)
                     self.upload(ftp, conflict_local, f'MobileFTP-conflits/{PurePosixPath(conflict).name}')
                     next_local_to_remote[conflict_local_rel] = f'MobileFTP-conflits/{PurePosixPath(conflict).name}'
                     self.install_remote(rel, remote_temp, remote_info[1], workspace)
@@ -805,6 +836,7 @@ class SyncEngine:
                     continue
                 next_state[rel] = old_hash
                 continue
+            self.check_cancelled()
             STATE_FILE.write_text(json.dumps({'hashes': next_state, 'local_to_remote': next_local_to_remote, 'remote_meta': next_remote_meta}, ensure_ascii=False, indent=2), 'utf-8')
         finally:
             try:
@@ -846,7 +878,7 @@ class SyncEngine:
 
             ftp.storbinary(f'STOR {rel}', stream, callback=sent)
         self.report_progress(path.stat().st_size, path.stat().st_size, 'Envoi', rel)
-        record_transfer_history('PC → Android', rel, path.stat().st_size, sha256=sha256_file(path))
+        record_transfer_history('PC → Android', rel, path.stat().st_size, sha256=self.hash_file(path))
 
     @staticmethod
     def _control_alive(ftp):
@@ -855,13 +887,9 @@ class SyncEngine:
         except Exception:
             return False
 
-    @staticmethod
-    def install_remote(rel: 'str', source: 'Path', modify: 'str', workspace: 'Path'):
+    def install_remote(self, rel: 'str', source: 'Path', modify: 'str', workspace: 'Path'):
         target = workspace / PurePosixPath(local_relative_for_remote(rel))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        staged = target.with_name(target.name + '.mobileftp-part')
-        shutil.copyfile(source, staged)
-        os.replace(staged, target)
+        self.copy_file(source, target)
         os.utime(target, None)
 
     @staticmethod
@@ -904,6 +932,8 @@ class App(tk.Tk):
         self.sync_cancel = threading.Event()
         self.sync_running = False
         self.sync_engine = None
+        self._pending_sync_request = None
+        self.stopped_selection = set()
         self.ftp_server = None
         self.ftp_server_thread = None
         self.pc_pair_payload = ''
@@ -1255,7 +1285,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.5', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.7', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1348,7 +1378,7 @@ class App(tk.Tk):
         self.new_selection_button.pack(side='left', padx=(8, 0))
         self.stop_button = ttk.Button(sync_actions, text='Arrêter la synchronisation', command=self.stop_sync, state='disabled')
         self.stop_button.pack(side='left', padx=8)
-        self.resume_button = ttk.Button(sync_actions, text='Reprendre la synchronisation', command=self.start_sync, state='disabled')
+        self.resume_button = ttk.Button(sync_actions, text='Reprendre la synchronisation', command=self.resume_sync, state='disabled')
         self.resume_button.pack(side='left', padx=(0, 8))
         self.sync_progress_frame = ttk.Frame(sync_actions)
         self.sync_progress_frame.pack(side='left', fill='x', expand=True, padx=(8, 0))
@@ -1868,7 +1898,7 @@ class App(tk.Tk):
             path.unlink(missing_ok=True)
             self.refresh_library()
 
-    def start_sync(self):
+    def start_sync(self, selected_override=None):
         try:
             args = self.connection_args()
             host, port = args[0], args[1]
@@ -1876,13 +1906,14 @@ class App(tk.Tk):
                 raise ValueError('Clique d’abord sur « Lister les fichiers », puis choisis les éléments à synchroniser.')
             # A regular row click is an explicit choice too; checkboxes still allow
             # multi-selection and remain checked while the highlighted row is added.
-            selected = set(self.selected_files)
-            for iid in self.file_tree.selection():
-                relative = self.item_to_path.get(iid)
-                if relative:
-                    selected.add(relative)
-                else:
-                    selected.update(self.folder_descendants.get(iid, set()))
+            selected = set(selected_override) if selected_override is not None else set(self.selected_files)
+            if selected_override is None:
+                for iid in self.file_tree.selection():
+                    relative = self.item_to_path.get(iid)
+                    if relative:
+                        selected.add(relative)
+                    else:
+                        selected.update(self.folder_descendants.get(iid, set()))
             self.selected_files = selected
             self.update_selection_marks()
             if not self.selected_files:
@@ -1895,17 +1926,39 @@ class App(tk.Tk):
         key = f'{host}:{port}'
         if key in known:
             self.log('Empreinte TLS enregistrée : connexion vérifiée.')
-            self.launch_sync(args, known[key])
+            self.launch_sync(args, known[key], selected)
             return
         self.log('Recherche du certificat FTPS… aucun identifiant FTP ne sera envoyé avant l’appairage.')
-        threading.Thread(target=self.run_pair, args=(key, args, 'sync'), daemon=True).start()
+        threading.Thread(target=self.run_pair, args=(key, args, 'sync', selected), daemon=True).start()
 
-    def launch_sync(self, args, fingerprint):
+    def resume_sync(self):
+        selection = set(self.stopped_selection)
+        if not selection:
+            selection = set(self.selected_files or ())
+        if not selection:
+            self.sync_progress_status.set('Aucun fichier à reprendre. Choisis des fichiers puis synchronise la sélection.')
+            return
+        self.start_sync(selected_override=selection)
+
+    def launch_sync(self, args, fingerprint, selected=None):
+        selected = set(selected if selected is not None else (self.selected_files or ()))
         if self.sync_running:
+            if self.sync_cancel.is_set():
+                self._pending_sync_request = (args, fingerprint, selected)
+                self.sync_progress_status.set('Prochain transfert en attente de la fin de l’arrêt…')
+                # Keep the selection controls active while the interrupted FTP
+                # operation closes. The queued selection can be replaced or
+                # cleared without waiting for the worker thread to finish.
+                self.sync_button.configure(state='normal')
+                self.resume_button.configure(state='normal' if self.stopped_selection else 'disabled')
+                self.new_selection_button.configure(state='normal')
+                self.log(f'Prochaine synchronisation mise en attente : {len(selected)} élément(s).')
+                return
             self.log('Une synchronisation est déjà en cours.')
             return
         self.sync_cancel = threading.Event()
         self.sync_running = True
+        self.stopped_selection = set(selected)
         self.sync_button.configure(state='disabled')
         self.new_selection_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
@@ -1913,9 +1966,14 @@ class App(tk.Tk):
         self.sync_progress_status.set('Synchronisation en cours…')
         self.sync_progress.configure(mode='indeterminate', value=0)
         self.sync_progress.start(12)
+        cancel_event = self.sync_cancel
+        engine = SyncEngine(self.log, cancel_event, self.report_sync_progress)
+        # Publish the engine before the worker connects. This closes the small
+        # race where Stop was clicked before run_sync exposed its FTP socket.
+        self.sync_engine = engine
         threading.Thread(
             target=self.run_sync,
-            args=(*args, fingerprint, set(self.selected_files), self.sync_cancel),
+            args=(*args, fingerprint, selected, cancel_event, engine),
             daemon=True
         ).start()
 
@@ -1927,35 +1985,40 @@ class App(tk.Tk):
         self.stop_button.configure(state='disabled')
         self.sync_progress.stop()
         self.sync_progress.configure(mode='determinate', maximum=100)
-        self.sync_progress_status.set('Arrêt demandé…')
-        self.log('Arrêt demandé ; le transfert s’interrompt au prochain point de contrôle.')
+        self.sync_button.configure(state='normal')
+        self.new_selection_button.configure(state='normal')
+        self.resume_button.configure(state='normal' if self.stopped_selection else 'disabled')
+        self.sync_progress_status.set('Arrêt demandé. Tu peux choisir une nouvelle sélection ou préparer la reprise.')
+        self.log('Arrêt demandé ; les commandes de sélection sont libérées. Une nouvelle synchronisation démarrera après la fermeture du transfert en cours.')
         engine = self.sync_engine
         if engine is not None:
             threading.Thread(target=engine.abort, name='MobileFTP-stop-sync', daemon=True).start()
 
     def clear_sync_selection(self):
-        if self.sync_running:
+        if self.sync_running and not self.sync_cancel.is_set():
             return
         self.selected_files = set()
+        self._pending_sync_request = None
         self.update_selection_marks()
         if self.file_tree:
             self.file_tree.selection_remove(self.file_tree.selection())
-        self.resume_button.configure(state='disabled')
+        self.sync_button.configure(state='normal')
+        self.resume_button.configure(state='normal' if self.stopped_selection else 'disabled')
         self.sync_progress_status.set('Sélection effacée. Choisis des fichiers puis lance la synchronisation.')
 
-    def run_pair(self, key, args, action):
+    def run_pair(self, key, args, action, selected=None):
         try:
             fingerprint = SyncEngine.discover_fingerprint(args[0], args[1])
-            self.pair_requests.put((key, args, fingerprint, action))
+            self.pair_requests.put((key, args, fingerprint, action, selected))
             return
         except Exception as exc:
             self.ui_events.put(('pair-error', (action, str(exc))))
 
-    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected, cancel_event):
+    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected, cancel_event, engine=None):
         succeeded = False
         cancelled = False
         error = None
-        engine = SyncEngine(self.log, cancel_event, self.report_sync_progress)
+        engine = engine or SyncEngine(self.log, cancel_event, self.report_sync_progress)
         self.sync_engine = engine
         try:
             engine.sync(
@@ -2003,16 +2066,18 @@ class App(tk.Tk):
         # Release the controls before doing any optional UI refresh. A damaged or
         # temporarily unavailable workspace must never leave the app locked.
         self.sync_running = False
+        self.sync_engine = None
         try:
             self.sync_progress.stop()
             self.sync_progress.configure(mode='determinate', maximum=100)
             self.sync_button.configure(state='normal')
-            self.new_selection_button.configure(state='disabled')
+            self.new_selection_button.configure(state='normal')
             self.stop_button.configure(state='disabled')
             self.resume_button.configure(state='disabled')
         except tk.TclError:
             return
         if result.get('succeeded'):
+            self.stopped_selection = set()
             self.sync_progress.configure(value=100)
             self.sync_progress_status.set('Synchronisation terminée.')
             try:
@@ -2027,12 +2092,23 @@ class App(tk.Tk):
         elif result.get('cancelled'):
             self.new_selection_button.configure(state='normal')
             self.resume_button.configure(state='normal')
-            self.sync_progress_status.set('Synchronisation arrêtée — reprends-la ou efface la sélection pour en choisir d’autres.')
+            self.sync_button.configure(state='normal')
+            self.sync_progress_status.set('Synchronisation arrêtée. Tu peux choisir d’autres fichiers ou reprendre cette sélection.')
         else:
             detail = result.get('error')
             self.sync_progress_status.set(f'Échec : {detail}' if detail else 'Échec : consulte le journal.')
             self.new_selection_button.configure(state='normal')
             self.resume_button.configure(state='normal')
+            self.sync_button.configure(state='normal')
+
+        pending = self._pending_sync_request
+        self._pending_sync_request = None
+        if pending:
+            args, fingerprint, selected = pending
+            self.selected_files = set(selected)
+            self.update_selection_marks()
+            self.sync_progress_status.set('Arrêt terminé. Démarrage du transfert suivant…')
+            self.launch_sync(args, fingerprint, selected)
 
     def log(self, message):
         self.messages.put(message)
@@ -2081,7 +2157,7 @@ class App(tk.Tk):
             self.logbox.configure(state='disabled')
         while True:
             try:
-                key, args, fingerprint, action = self.pair_requests.get_nowait()
+                key, args, fingerprint, action, selected = self.pair_requests.get_nowait()
             except queue.Empty:
                 break
             shown = ':'.join((fingerprint[i:i + 2] for i in range(0, len(fingerprint), 2)))
@@ -2093,7 +2169,7 @@ class App(tk.Tk):
                 KNOWN_SERVERS_FILE.write_text(json.dumps(known, indent=2), 'utf-8')
                 self.log(f'Téléphone appairé : {key}. Empreinte mémorisée.')
                 if action == 'sync':
-                    self.launch_sync(args, fingerprint)
+                    self.launch_sync(args, fingerprint, selected)
                 else:
                     self.scan_status.set('Empreinte confirmée. Lecture des dossiers Android…')
                     threading.Thread(target=self.run_scan, args=(*args, fingerprint), daemon=True).start()
@@ -2112,6 +2188,8 @@ class App(tk.Tk):
                 self.finish_sync(payload)
                 self.refresh_transfer_history()
             elif kind == 'sync-progress':
+                if not self.sync_running or self.sync_cancel.is_set():
+                    continue
                 index, count, path, direction, percent = payload
                 self.sync_progress.stop()
                 self.sync_progress.configure(mode='determinate', maximum=100, value=percent)

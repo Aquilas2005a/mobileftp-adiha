@@ -1,4 +1,4 @@
-# MobileFTP — compagnon v1.8.5
+# MobileFTP — compagnon v1.8.7
 
 Le bouton **Lister les fichiers** affiche désormais un état de progression, le nombre de fichiers trouvés et les erreurs d’appairage/listage dans la fenêtre du compagnon.
 
@@ -31,7 +31,7 @@ Pour PC↔PC, enregistre le QR distant comme image sur l’autre PC et clique **
 
 Le compagnon limite l’inventaire de synchronisation aux chemins sélectionnés et signale l’avancement dans le journal. Après une première synchronisation, il ne retélécharge pas un fichier distant si sa taille et sa date de modification sont inchangées.
 
-À la fin d’une synchronisation, la barre atteint 100 % en cas de succès et les commandes sont libérées. Après un arrêt ou un échec, **Nouvelle sélection** efface l’ancienne sélection, **Synchroniser la sélection** lance une nouvelle sélection et **Reprendre la synchronisation** relance les mêmes éléments. L’arrêt ferme les sockets FTP de contrôle et de données sans bloquer l’interface.
+À la fin d’une synchronisation, la barre atteint 100 % en cas de succès et les commandes sont libérées. Dès que tu demandes l’arrêt, **Nouvelle sélection**, **Synchroniser la sélection** et **Reprendre la synchronisation** redeviennent disponibles. Tu peux préparer le prochain transfert pendant la fermeture du transfert arrêté; il démarre dès que l’arrêt est finalisé. **Reprendre la synchronisation** relance la sélection interrompue. **Nouvelle sélection** efface les éléments cochés, puis **Synchroniser la sélection** lance les nouveaux éléments. L’arrêt ferme les sockets TLS et FTP bruts, interrompt les tentatives de reconnexion et vérifie l’annulation pendant le calcul des empreintes et la copie locale. Les opérations sur fichiers partiels sont abandonnées proprement.
 
 Le serveur PC utilise FTPS explicite et les ports passifs 52100–52200. Si le port demandé est occupé, il essaie les 20 suivants et met à jour le port affiché. Le certificat et sa clé locale sont conservés dans `%APPDATA%/MobileFTP`. Le bouton d’arrêt ferme le serveur.
 

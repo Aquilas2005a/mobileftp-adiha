@@ -8,11 +8,17 @@ MobileFTP associe une application Android et un compagnon pour parcourir et tran
 ## État publié
 
 - Android : version 1.4.2, APK debug compilé.
-- Compagnon : version Windows 1.8.5, EXE compilé ; code source Python également fourni.
+- Compagnon : version Windows 1.8.7 compilée depuis le code corrigé ; code source Python également fourni.
 - Le compagnon présente les fichiers du téléphone dans un onglet dédié et y redirige après le listage.
 - La compilation a réussi. Les connexions et transferts de cette version doivent encore être validés sur des appareils Android réels.
 
-Consultez le [README détaillé en français](README.fr.md) et le [guide de présentation et de tests](docs/guide-presentation-et-tests.md). Le [rapport technique PDF](output/pdf/rapport-technique-mobileftp.pdf) et le [diaporama](output/pptx/presentation-mobileftp.pptx) sont dans `output`.
+## Documentation du projet
+
+- [Rapport technique PDF](output/pdf/rapport-technique-mobileftp.pdf)
+- [Guide de présentation Google Meet PDF](output/pdf/guide-presentation-google-meet.pdf)
+- [Présentation PowerPoint](output/pptx/presentation-mobileftp-projet.pptx)
+
+Consultez le [README détaillé en français](README.fr.md) et le [guide de présentation et de tests](docs/guide-presentation-et-tests.md). Les liens vers les documents de présentation sont listés ci-dessus.
 
 ## Compiler Android
 
