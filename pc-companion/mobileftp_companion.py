@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.7'
+APP = 'MobileFTP — Compagnon v1.8.8'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -932,6 +932,7 @@ class App(tk.Tk):
         self.sync_cancel = threading.Event()
         self.sync_running = False
         self.sync_engine = None
+        self.sync_generation = 0
         self._pending_sync_request = None
         self.stopped_selection = set()
         self.ftp_server = None
@@ -1285,7 +1286,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.7', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.8', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1938,6 +1939,8 @@ class App(tk.Tk):
         if not selection:
             self.sync_progress_status.set('Aucun fichier à reprendre. Choisis des fichiers puis synchronise la sélection.')
             return
+        self.selected_files = set(selection)
+        self.update_selection_marks()
         self.start_sync(selected_override=selection)
 
     def launch_sync(self, args, fingerprint, selected=None):
@@ -1958,6 +1961,8 @@ class App(tk.Tk):
             return
         self.sync_cancel = threading.Event()
         self.sync_running = True
+        self.sync_generation += 1
+        generation = self.sync_generation
         self.stopped_selection = set(selected)
         self.sync_button.configure(state='disabled')
         self.new_selection_button.configure(state='disabled')
@@ -1967,13 +1972,18 @@ class App(tk.Tk):
         self.sync_progress.configure(mode='indeterminate', value=0)
         self.sync_progress.start(12)
         cancel_event = self.sync_cancel
-        engine = SyncEngine(self.log, cancel_event, self.report_sync_progress)
+        engine = SyncEngine(
+            self.log,
+            cancel_event,
+            lambda index, count, path, direction, percent:
+                self.report_sync_progress(generation, index, count, path, direction, percent),
+        )
         # Publish the engine before the worker connects. This closes the small
         # race where Stop was clicked before run_sync exposed its FTP socket.
         self.sync_engine = engine
         threading.Thread(
             target=self.run_sync,
-            args=(*args, fingerprint, selected, cancel_event, engine),
+            args=(*args, fingerprint, selected, cancel_event, engine, generation),
             daemon=True
         ).start()
 
@@ -1992,12 +2002,15 @@ class App(tk.Tk):
         self.log('Arrêt demandé ; les commandes de sélection sont libérées. Une nouvelle synchronisation démarrera après la fermeture du transfert en cours.')
         engine = self.sync_engine
         if engine is not None:
-            threading.Thread(target=engine.abort, name='MobileFTP-stop-sync', daemon=True).start()
+            # Socket shutdown is non-blocking; do it before returning control so
+            # the cancelled worker can leave its FTP operation immediately.
+            engine.abort()
 
     def clear_sync_selection(self):
         if self.sync_running and not self.sync_cancel.is_set():
             return
         self.selected_files = set()
+        self.stopped_selection = set()
         self._pending_sync_request = None
         self.update_selection_marks()
         if self.file_tree:
@@ -2014,12 +2027,17 @@ class App(tk.Tk):
         except Exception as exc:
             self.ui_events.put(('pair-error', (action, str(exc))))
 
-    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected, cancel_event, engine=None):
+    def run_sync(self, host, port, username, password, folder, read_only, fingerprint, selected, cancel_event, engine=None, generation=None):
         succeeded = False
         cancelled = False
         error = None
-        engine = engine or SyncEngine(self.log, cancel_event, self.report_sync_progress)
-        self.sync_engine = engine
+        if engine is None:
+            engine = SyncEngine(
+                self.log,
+                cancel_event,
+                lambda index, count, path, direction, percent:
+                    self.report_sync_progress(generation, index, count, path, direction, percent),
+            )
         try:
             engine.sync(
                 host, port, username, password, fingerprint, folder, read_only, selected
@@ -2032,15 +2050,15 @@ class App(tk.Tk):
             error = str(exc)
             self.log(f'Échec : {exc}')
         finally:
-            self.sync_engine = None
             self.ui_events.put(('sync-finished', {
                 'succeeded': succeeded,
                 'cancelled': cancelled or cancel_event.is_set(),
                 'error': error,
+                'generation': generation,
             }))
 
-    def report_sync_progress(self, index, count, path, direction, percent):
-        self.ui_events.put(('sync-progress', (index, count, path, direction, percent)))
+    def report_sync_progress(self, generation, index, count, path, direction, percent):
+        self.ui_events.put(('sync-progress', (generation, index, count, path, direction, percent)))
 
     @staticmethod
     def load_known_servers():
@@ -2063,6 +2081,10 @@ class App(tk.Tk):
             messagebox.showerror('Appairage', str(exc))
 
     def finish_sync(self, result):
+        # A delayed completion from an older worker must never reset the controls
+        # or progress belonging to a newer selection.
+        if result.get('generation') != self.sync_generation:
+            return
         # Release the controls before doing any optional UI refresh. A damaged or
         # temporarily unavailable workspace must never leave the app locked.
         self.sync_running = False
@@ -2190,7 +2212,9 @@ class App(tk.Tk):
             elif kind == 'sync-progress':
                 if not self.sync_running or self.sync_cancel.is_set():
                     continue
-                index, count, path, direction, percent = payload
+                generation, index, count, path, direction, percent = payload
+                if generation != self.sync_generation:
+                    continue
                 self.sync_progress.stop()
                 self.sync_progress.configure(mode='determinate', maximum=100, value=percent)
                 self.sync_progress_status.set(f'{index}/{count} · {direction} · {percent}% · {path}')

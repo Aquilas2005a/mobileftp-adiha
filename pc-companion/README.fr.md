@@ -1,4 +1,4 @@
-# MobileFTP — compagnon v1.8.7
+# MobileFTP — compagnon v1.8.8
 
 Le bouton **Lister les fichiers** affiche désormais un état de progression, le nombre de fichiers trouvés et les erreurs d’appairage/listage dans la fenêtre du compagnon.
 
