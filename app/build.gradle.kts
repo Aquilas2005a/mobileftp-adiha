@@ -1,9 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
     id("com.google.dagger.hilt.android")
 }
+
+val mobileFtpLocal = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.exists()) localFile.inputStream().use { load(it) }
+}
+val remoteSignalingUrl = mobileFtpLocal.getProperty(
+    "mobileftp.signalingUrl", "wss://mobileftp-signaling.onrender.com/ws"
+)
+val remoteServerKey = mobileFtpLocal.getProperty("mobileftp.serverKey", "")
 
 android {
     namespace = "com.mobileftp"
@@ -13,11 +24,13 @@ android {
         applicationId = "com.mobileftp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.4.2"
+        versionCode = 18
+        versionName = "1.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+        buildConfigField("String", "REMOTE_SIGNALING_URL", "\"$remoteSignalingUrl\"")
+        buildConfigField("String", "REMOTE_SERVER_KEY", "\"$remoteServerKey\"")
     }
 
     // Release signing — populated from environment variables in CI
@@ -138,6 +151,8 @@ dependencies {
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // WebRTC data channels for invited, read-only remote file transfers.
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 
     // Compose + Material 3
     implementation("androidx.compose.material3:material3:1.2.1")

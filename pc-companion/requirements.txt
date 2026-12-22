@@ -3,3 +3,5 @@ cryptography>=42,<47
 pyOpenSSL>=24,<27
 qrcode[pil]>=8,<9
 zxing-cpp>=2.2,<4
+aiortc>=1.9,<2
+websockets>=13,<17

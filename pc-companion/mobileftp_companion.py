@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.9'
+APP = 'MobileFTP — Compagnon v1.9.1'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -1286,7 +1286,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.9', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.9.1', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1305,6 +1305,11 @@ class App(tk.Tk):
         notebook.add(pc_tab, text='Serveur PC')
         notebook.add(library_tab, text='Fichiers synchronisés')
         notebook.add(history_tab, text='Historique des transferts')
+        try:
+            from remote_ui import RemoteTab
+            notebook.add(RemoteTab(notebook, STATE_DIR, available_windows_drives), text='À distance')
+        except ImportError as exc:
+            self.log(f'Transfert à distance indisponible (dépendance manquante : {exc.name}).')
         notebook.bind('<<NotebookTabChanged>>', self.on_tab_changed)
 
         form = ttk.Frame(phone_tab)

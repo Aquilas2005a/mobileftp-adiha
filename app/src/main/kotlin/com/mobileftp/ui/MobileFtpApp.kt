@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapVerticalCircle
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import com.mobileftp.ui.client.ClientScreen
 import com.mobileftp.ui.client.ClientViewModel
 import com.mobileftp.ui.client.FileBrowserScreen
 import com.mobileftp.ui.server.ServerScreen
+import com.mobileftp.ui.remote.RemoteTransferScreen
 import com.mobileftp.ui.theme.LocalRaycastColors
 import com.mobileftp.ui.theme.RaycastSpacing
 import com.mobileftp.ui.theme.RaycastType
@@ -52,7 +54,8 @@ import com.mobileftp.ui.transfers.TransferQueueScreen
 enum class Tab(val title: String, val icon: ImageVector) {
     SERVER("Serveur", Icons.Filled.Storage),
     TRANSFERS("Transferts", Icons.Filled.SwapVerticalCircle),
-    DEVICES("Appareils", Icons.Filled.Cloud)
+    DEVICES("Appareils", Icons.Filled.Cloud),
+    REMOTE("À distance", Icons.Filled.Public)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,6 +102,7 @@ fun MobileFtpApp(
                         }
                     )
                     Tab.TRANSFERS -> TransferQueueScreen()
+                    Tab.REMOTE -> RemoteTransferScreen()
                     Tab.DEVICES -> {
                         val profile = connectedProfile
                         if (profile != null) {

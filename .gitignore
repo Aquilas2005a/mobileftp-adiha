@@ -36,6 +36,7 @@ hs_err_pid*
 # Node (for setup.js)
 node_modules/
 pc-companion/.venv/
+pc-companion/remote_defaults.py
 pc-companion/dist/
 npm-debug.log*
 yarn-error.log*

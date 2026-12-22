@@ -1,4 +1,12 @@
-# MobileFTP — compagnon v1.8.9
+# MobileFTP — compagnon v1.9.0
+
+## Transfert à distance (prototype)
+
+L’onglet **À distance** permet de partager des fichiers choisis, ou de donner temporairement un accès en lecture seule à tous les fichiers accessibles au compte courant. Le destinataire doit accepter la demande. Les fichiers sont transmis par WebRTC DataChannel, vérifiés par SHA-256 et reçus dans un dossier local choisi. Une invitation est à usage unique et expire après 10 minutes. Pour reprendre un transfert interrompu, le destinataire rejoint une nouvelle invitation du même partageur et choisit **Reprendre**.
+
+Le serveur de signalisation ne transporte pas le contenu des fichiers. Le client MobileFTP v1.9.1 pointe par défaut vers le service de test `wss://mobileftp-signaling.onrender.com/ws`; les utilisateurs n’ont pas à saisir l’adresse du serveur. Ce service gratuit se met en veille après 15 minutes d’inactivité. Il utilise STUN, sans relais TURN, donc certains réseaux mobiles ou d’entreprise peuvent bloquer la connexion directe. Le partageur expose uniquement les fichiers choisis par défaut. L’accès à tous les fichiers est facultatif, lecture seule, et demande confirmation.
+
+Un code d’invitation unique partage les fichiers dans un sens : du partageur vers le destinataire. Pour transférer dans l’autre sens, créer une invitation depuis l’autre appareil.
 
 Le bouton **Lister les fichiers** affiche désormais un état de progression, le nombre de fichiers trouvés et les erreurs d’appairage/listage dans la fenêtre du compagnon.
 
