@@ -1,0 +1,16 @@
+# coturn : remplacer les valeurs entre chevrons
+listening-port=3478
+realm=<vps.exemple.com>
+external-ip=<IP_PUBLIQUE>
+use-auth-secret
+static-auth-secret=<SECRET_LONG_ET_ALEATOIRE>
+fingerprint
+no-multicast-peers
+# Interdire d'atteindre le réseau interne du VPS à travers le relais
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+min-port=49152
+max-port=49999
