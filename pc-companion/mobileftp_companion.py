@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from tkinter import (filedialog, messagebox, ttk)
-APP = 'MobileFTP — Compagnon v1.8.8'
+APP = 'MobileFTP — Compagnon v1.8.9'
 RETENTION_SECONDS = 2592000
 STATE_DIR = Path(os.environ.get('APPDATA', Path.home() / '.config')) / 'MobileFTP'
 STATE_FILE = STATE_DIR / 'sync-state.json'
@@ -1286,7 +1286,7 @@ class App(tk.Tk):
     def make_ui(self):
         root = ttk.Frame(self, padding=16)
         root.pack(fill='both', expand=True)
-        ttk.Label(root, text='MobileFTP — Compagnon v1.8.8', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        ttk.Label(root, text='MobileFTP — Compagnon v1.8.9', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
         ttk.Label(root, text='Développé par ADIHA Aquilas Angelo').pack(anchor='w')
         ttk.Label(root, text='Connexion directe et synchronisation FTPS avec le téléphone.').pack(anchor='w', pady=(0, 12))
 
@@ -1298,6 +1298,7 @@ class App(tk.Tk):
         self.remote_tab = remote_tab
         pc_tab = ttk.Frame(notebook, padding=8)
         library_tab = ttk.Frame(notebook, padding=8)
+        self.library_tab = library_tab
         history_tab = ttk.Frame(notebook, padding=8)
         notebook.add(phone_tab, text='Connexion Android')
         notebook.add(remote_tab, text='Fichiers du téléphone')
@@ -1613,7 +1614,7 @@ class App(tk.Tk):
             return
         query = self.file_filter.get().strip().casefold()
         visible = set()
-        for iid, relative in getattr(self, '_file_iids', {}).items():
+        for relative, iid in getattr(self, '_file_iids', {}).items():
             if not query or query in relative.casefold():
                 current = iid
                 while current:
@@ -2047,8 +2048,13 @@ class App(tk.Tk):
             cancelled = True
             self.log(str(exc))
         except Exception as exc:
-            error = str(exc)
-            self.log(f'Échec : {exc}')
+            if cancel_event.is_set():
+                # Closing the sockets on Stop can raise any I/O error: not a failure.
+                cancelled = True
+                self.log('Synchronisation arrêtée à la demande de l’utilisateur.')
+            else:
+                error = str(exc)
+                self.log(f'Échec : {exc}')
         finally:
             self.ui_events.put(('sync-finished', {
                 'succeeded': succeeded,
@@ -2149,9 +2155,9 @@ class App(tk.Tk):
     def drain_messages(self):
         try:
             self._drain_messages_once()
-        except tk.TclError:
-            return
         except Exception as exc:
+            # A TclError must not end the loop either: without it, no
+            # sync-finished event is processed and the buttons stay locked.
             # One malformed UI event should not stop the queue forever; otherwise
             # a sync-finished event can remain unprocessed and the button stays locked.
             try:
